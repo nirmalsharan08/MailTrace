@@ -26,12 +26,12 @@ engine = create_engine(
     future=True,
 )
 
-SessionLocal = sessionmaker(
+Session = sessionmaker(
     autocommit=False,
     autoflush=False,
     bind=engine,
-    class_=Session,
 )
+SessionLocal = Session
 
 
 def get_db() -> Session:

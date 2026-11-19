@@ -11,12 +11,25 @@ from typing import Any
 
 import requests
 
-from ..config import get_settings
+from ..config import get_settings, load_json
 
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
+
+# Fixtures path for offline mode
+FIXTURES_PATH = Path(__file__).resolve().parent.parent.parent.parent / "samples" / "fixtures.json"
+
+
+# ---------------------------------------------------------------------------
+# Fixtures loader
+# ---------------------------------------------------------------------------
+
+@lru_cache(maxsize=1)
+def load_fixtures() -> dict[str, Any]:
+    """Load fixtures for offline mode testing."""
+    return load_json(FIXTURES_PATH) or {}
 
 def _get_settings():
     """Get current settings (allows dynamic changes)."""
@@ -247,7 +260,47 @@ def analyze_ip(ip: str) -> dict[str, Any]:
             "confidence": 1.0,
         }
 
-    # Try offline first
+    # In offline mode, use fixtures
+    if _is_offline_mode():
+        fixtures = load_fixtures()
+        ip_data = fixtures.get("ips", {}).get(ip, {})
+        if ip_data:
+            flags = []
+            if ip_data.get("is_tor_exit"):
+                flags.append("tor_exit")
+            if ip_data.get("is_vpn_proxy"):
+                flags.append("vpn_proxy")
+            if ip_data.get("is_cloud"):
+                flags.append("hosting")
+
+            # Geolocation confidence
+            confidence = 1.0
+            if "hosting" in flags or "vpn_proxy" in flags:
+                confidence = 0.3
+            if "tor_exit" in flags:
+                confidence = 0.1
+
+            return {
+                "ip": ip,
+                "is_private": False,
+                "geo": {
+                    "country": ip_data.get("country"),
+                    "country_code": ip_data.get("country", "")[:2],
+                    "region": ip_data.get("region"),
+                    "city": ip_data.get("city"),
+                    "lat": ip_data.get("lat"),
+                    "lon": ip_data.get("lon"),
+                    "source": "fixtures",
+                },
+                "asn": ip_data.get("asn"),
+                "asn_org": ip_data.get("asn_org"),
+                "ptr": None,
+                "flags": flags,
+                "confidence": confidence,
+                "source": "fixtures",
+            }
+
+    # Try offline GeoLite2 first
     geo = geoip_lookup_offline(ip)
 
     # Fallback to online
@@ -306,6 +359,46 @@ def analyze_ip(ip: str) -> dict[str, Any]:
         "confidence": confidence,
         "source": geo.get("source", "unknown"),
     }
+
+
+def get_ip_intel(origin_hops: list[dict], offline_mode: bool = False) -> list[dict[str, Any]]:
+    """
+    Get IP intelligence for all public IPs in the origin hops.
+
+    Args:
+        origin_hops: List of hop dictionaries from origin trace
+        offline_mode: Force offline mode (skip network lookups)
+
+    Returns:
+        List of IP intel dictionaries with geo, ASN, tor, hosting flags
+    """
+    results = []
+
+    # Get unique public IPs from hops
+    seen_ips = set()
+    for hop in origin_hops:
+        ip = hop.get("from_ip", "") or hop.get("ip", "")
+        if ip and ip not in seen_ips and not is_private_ip(ip):
+            seen_ips.add(ip)
+
+    # Get IP intel for each
+    for ip in seen_ips:
+        try:
+            intel = analyze_ip(ip)
+            intel["is_tor_exit"] = "tor_exit" in intel.get("flags", [])
+            intel["is_vpn_proxy"] = "vpn_proxy" in intel.get("flags", [])
+            intel["is_cloud"] = "hosting" in intel.get("flags", [])
+            results.append(intel)
+        except Exception as e:
+            results.append({
+                "ip": ip,
+                "error": str(e),
+                "is_tor_exit": False,
+                "is_vpn_proxy": False,
+                "is_cloud": False,
+            })
+
+    return results
 
 
 # ---------------------------------------------------------------------------

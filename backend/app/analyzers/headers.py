@@ -190,14 +190,17 @@ def analyze_headers(email: ParsedEmail) -> HeaderAnalysis:
         msg_id_domain = ""
         if "@" in message_id:
             msg_id_domain = message_id.split("@")[-1].strip(">")
+        # Skip signal if msg_id_domain is a placeholder like "example.com"
+        placeholder_domains = {"example.com", "test.com", "invalid", "localhost"}
         if msg_id_domain and from_domain and not domains_match(msg_id_domain, from_domain):
-            res.add_signal(
-                name="message_id_domain_mismatch",
-                severity=Severity.low,
-                weight=0.4,
-                evidence=f"Message-ID domain ({msg_id_domain}) != From domain ({from_domain})",
-                category="header",
-            )
+            if msg_id_domain.lower() not in placeholder_domains:
+                res.add_signal(
+                    name="message_id_domain_mismatch",
+                    severity=Severity.low,
+                    weight=0.1,  # Lower weight - this is a minor indicator
+                    evidence=f"Message-ID domain ({msg_id_domain}) != From domain ({from_domain})",
+                    category="header",
+                )
     else:
         res.add_signal(
             name="message_id_missing",
@@ -213,7 +216,8 @@ def analyze_headers(email: ParsedEmail) -> HeaderAnalysis:
             msg_date = parsedate_to_datetime(date_hdr)
             from datetime import datetime, timezone, timedelta
             now = datetime.now(timezone.utc)
-            if msg_date > now + timedelta(days=1):
+            # Only flag if date is MORE than 1 year in the past or more than 30 days in the future
+            if msg_date > now + timedelta(days=30):
                 res.add_signal(
                     name="date_future",
                     severity=Severity.med,

@@ -30,9 +30,10 @@ MODEL_PATH = Path(__file__).resolve().parent.parent.parent.parent / "ml" / "mode
 # BEC / Social Engineering Detection
 # ---------------------------------------------------------------------------
 
-# Urgency patterns
+# Urgency patterns (weight-based, not all triggers high severity)
+# In legitimate newsletters, "today" is common and not urgent
 URGENCY_KEYWORDS = {
-    "urgent", "urgent!", "asap", "immediately", "right away", "today",
+    "urgent", "urgent!", "asap", "immediately", "right away",
     "within 24 hours", "24 hours", "deadline", "expire", "limited time",
 }
 
@@ -217,6 +218,7 @@ def detect_confidentiality_requests(text: str) -> list[Signal]:
 
 class ContentMLResult(AnalyzerResult):
     """Result of content ML + BEC analysis."""
+    signals: list[Signal] = field(default_factory=list)
     label: str = "legitimate"
     probabilities: dict[str, float] = field(default_factory=dict)
     bec_patterns: list[dict[str, Any]] = field(default_factory=list)

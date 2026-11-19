@@ -14,8 +14,21 @@ import dns.exception
 import tldextract
 import whois
 
-from ..config import get_settings, load_brands
+from ..config import get_settings, load_brands, load_json
 from ..schemas import AnalyzerResult, Signal, Severity
+
+# Fixtures path for offline mode
+FIXTURES_PATH = Path(__file__).resolve().parent.parent.parent.parent / "samples" / "fixtures.json"
+
+
+# ---------------------------------------------------------------------------
+# Fixtures loader
+# ---------------------------------------------------------------------------
+
+@lru_cache(maxsize=1)
+def load_domain_fixtures() -> dict[str, Any]:
+    """Load domain fixtures for offline mode testing."""
+    return load_json(FIXTURES_PATH).get("domains", {}) if load_json(FIXTURES_PATH) else {}
 
 
 # ---------------------------------------------------------------------------
@@ -312,6 +325,21 @@ def analyze_domain(domain: str) -> dict[str, Any]:
         "age_days": None,
     }
 
+    # In offline mode, use fixtures
+    if _is_offline_mode():
+        fixtures = load_domain_fixtures()
+        domain_data = fixtures.get(domain, {})
+        if domain_data:
+            result["whois"] = domain_data
+            result["age_days"] = domain_data.get("age_days")
+            result["dns"] = {"a": [], "mx": [], "ns": [], "txt": []}
+            # Lookalike detection still works with brand list
+            brands = load_brands()
+            result["lookalikes"] = detect_lookalikes(domain, brands)
+            result["lookalikes"].extend(detect_brand_in_subdomain(domain, brands))
+            result["lookalikes"].extend(detect_combosquatting(domain, brands))
+            return result
+
     # WHOIS
     whois_data = whois_lookup(domain)
     result["whois"] = whois_data
@@ -432,7 +460,11 @@ def analyze_domain_intel(email: Any) -> DomainIntelResult:
         if info.get("whois", {}).get("registrar"):
             res.registrar = info["whois"]["registrar"]
 
-        if info["dns"].get("mx") == [] and domains_to_check:
+        # Only flag no MX record when we can verify DNS (online mode or fixture has mx data)
+        # In offline mode, empty MX means we couldn't check, not that it's missing
+        is_offline = _is_offline_mode()
+        mx_data = info.get("dns", {}).get("mx", [])
+        if mx_data == [] and domains_to_check and not is_offline:
             # No MX record but used for sending - suspicious
             res.add_signal(
                 name="no_mx_record",
