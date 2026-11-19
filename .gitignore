@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+*.egg
+
+# Virtual envs
+.venv/
+venv/
+env/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Env
+.env
+
+# Data / evidence
+data/evidence/
+data/*.db
+data/*.sqlite
+data/*.sqlite-journal
+ml/data/*
+!ml/data/.gitkeep
+ml/models/*
+!ml/models/.gitkeep
+
+# Frontend
+node_modules/
+dist/
+*.log
+npm-debug.log*
+
+# OS
+.DS_Store
