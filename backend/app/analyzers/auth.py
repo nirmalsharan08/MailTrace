@@ -1,0 +1,436 @@
+"""Authentication analyzer: SPF, DKIM, DMARC per CLAUDE.md section 6.2."""
+from __future__ import annotations
+
+import re
+import socket
+from functools import lru_cache
+from typing import Any
+
+import dns.resolver
+import dns.exception
+import spf
+import tldextract
+from dkim import verify as dkim_verify
+
+from ..config import get_settings
+from ..schemas import AuthResult, ParsedEmail, Severity
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+def _get_settings():
+    """Get current settings (allows dynamic changes)."""
+    return get_settings()
+
+
+def _get_dns_timeout() -> int:
+    return _get_settings().dns_timeout
+
+
+def _is_offline_mode() -> bool:
+    return _get_settings().offline_mode
+
+
+# Use function calls instead of module-level constants
+# _get_dns_timeout() = _get_dns_timeout()
+# _is_offline_mode() = _is_offline_mode()
+
+
+# ---------------------------------------------------------------------------
+# DNS helpers with caching and timeout
+# ---------------------------------------------------------------------------
+
+_resolver = dns.resolver.Resolver()
+_resolver.timeout = _get_dns_timeout()
+_resolver.lifetime = _get_dns_timeout()
+
+
+@lru_cache(maxsize=256)
+def dns_txt_cached(domain: str) -> list[str]:
+    """Fetch TXT records with caching. Returns list of strings."""
+    if _is_offline_mode():
+        return []
+    try:
+        answers = _resolver.resolve(domain, "TXT")
+        return [rdata.to_text().strip('"') for rdata in answers]
+    except (dns.exception.DNSException, socket.timeout, Exception) as e:
+        return []
+
+
+@lru_cache(maxsize=256)
+def dns_spf_cached(domain: str) -> str:
+    """Fetch SPF record (TXT starting with v=spf1)."""
+    for txt in dns_txt_cached(domain):
+        if txt.lower().startswith("v=spf1"):
+            return txt
+    return ""
+
+
+def get_organizational_domain(domain: str) -> str:
+    """Extract organizational domain using tldextract."""
+    if not domain:
+        return ""
+    ext = tldextract.extract(domain)
+    if ext.domain and ext.suffix:
+        return f"{ext.domain}.{ext.suffix}".lower()
+    return domain.lower()
+
+
+def domains_align(d1: str, d2: str, mode: str = "relaxed") -> bool:
+    """Check domain alignment per DMARC (relaxed or strict)."""
+    if not d1 or not d2:
+        return False
+    if mode == "strict":
+        return d1.lower() == d2.lower()
+    return get_organizational_domain(d1) == get_organizational_domain(d2)
+
+
+# ---------------------------------------------------------------------------
+# Authentication-Results header parsing
+# ---------------------------------------------------------------------------
+
+def parse_auth_results_header(header: str) -> dict[str, Any]:
+    """Parse Authentication-Results header into structured data."""
+    if not header:
+        return {}
+
+    result: dict[str, Any] = {"methods": {}, "authserv_id": ""}
+
+    # Extract authserv-id - format is typically "authserv-id; method=result" or "host; method=result"
+    # First try explicit authserv-id=, then fallback to first token before semicolon
+    m = re.search(r'authserv-id\s*=\s*([^;]+)', header, re.IGNORECASE)
+    if m:
+        result["authserv_id"] = m.group(1).strip()
+    else:
+        # Fallback: first token before semicolon is the authserv-id
+        parts = header.split(";", 1)
+        if parts:
+            result["authserv_id"] = parts[0].strip()
+
+    # Parse each method: spf=pass, dkim=fail, dmarc=pass etc.
+    for method in ("spf", "dkim", "dmarc"):
+        pattern = rf'{method}\s*=\s*([^;\s]+)'
+        m = re.search(pattern, header, re.IGNORECASE)
+        if m:
+            result["methods"][method] = m.group(1).strip().lower()
+
+    # Extract domain info
+    for key in ("smtp.mailfrom", "header.from", "header.d"):
+        pattern = rf'{key}\s*=\s*([^;\s]+)'
+        m = re.search(pattern, header, re.IGNORECASE)
+        if m:
+            result[key.replace(".", "_")] = m.group(1).strip()
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# SPF check via pyspf
+# ---------------------------------------------------------------------------
+
+def check_spf(ip: str, sender: str, helo: str | None = None) -> tuple[str, dict[str, Any]]:
+    """
+    Check SPF using pyspf.
+    Returns (result, details_dict).
+    result: pass, fail, softfail, neutral, none, permerror, temperror
+    """
+    if _is_offline_mode():
+        return "none", {"error": "offline_mode", "skipped": True}
+
+    if not ip or not sender:
+        return "none", {"error": "missing_ip_or_sender"}
+
+    try:
+        # pyspf.check2 returns (result, explanation)
+        # ip: sender IP, sender: envelope sender (Return-Path), helo: HELO identity
+        result, explanation = spf.check2(ip, sender, helo or sender)
+        details = {
+            "ip": ip,
+            "sender": sender,
+            "helo": helo,
+            "explanation": explanation,
+        }
+        return result.lower(), details
+    except Exception as e:
+        return "temperror", {"error": str(e), "ip": ip, "sender": sender}
+
+
+# ---------------------------------------------------------------------------
+# DKIM check via dkimpy
+# ---------------------------------------------------------------------------
+
+def check_dkim(raw_eml: bytes) -> tuple[str, dict[str, Any]]:
+    """
+    Verify DKIM signature using dkimpy.
+    Returns (result, details_dict).
+    result: pass, fail, none
+    """
+    if _is_offline_mode():
+        return "none", {"error": "offline_mode", "skipped": True}
+
+    try:
+        # dkim.verify returns (verify_result, signatures)
+        # verify_result: True/False
+        # signatures: list of (d, s, h, b, bh) tuples
+        verify_result, signatures = dkim_verify(raw_eml)
+        if not verify_result or not signatures:
+            return "fail", {"signatures": []}
+
+        # Extract first signature details
+        d, s = signatures[0][0], signatures[0][1]  # domain, selector
+        details = {
+            "domain": d.decode() if isinstance(d, bytes) else d,
+            "selector": s.decode() if isinstance(s, bytes) else s,
+            "signatures_count": len(signatures),
+        }
+        return "pass", details
+    except Exception as e:
+        return "fail", {"error": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# DMARC check via DNS TXT
+# ---------------------------------------------------------------------------
+
+DMARC_TAG_RE = re.compile(r'(\w+)\s*=\s*([^;]+)')
+
+
+def parse_dmarc_record(txt: str) -> dict[str, Any]:
+    """Parse DMARC TXT record into dict."""
+    result = {}
+    for m in DMARC_TAG_RE.finditer(txt):
+        key, val = m.groups()
+        result[key.lower()] = val.strip()
+    return result
+
+
+def check_dmarc(from_domain: str) -> tuple[str, dict[str, Any]]:
+    """
+    Check DMARC policy for domain.
+    Returns (policy_result, details_dict).
+    policy_result: pass, fail, none
+    """
+    if _is_offline_mode():
+        return "none", {"error": "offline_mode", "skipped": True}
+
+    if not from_domain:
+        return "none", {"error": "missing_from_domain"}
+
+    org_domain = get_organizational_domain(from_domain)
+    dmarc_domain = f"_dmarc.{org_domain}"
+
+    try:
+        txt_records = dns_txt_cached(dmarc_domain)
+        dmarc_record = None
+        for txt in txt_records:
+            if txt.lower().startswith("v=dmarc1"):
+                dmarc_record = txt
+                break
+
+        if not dmarc_record:
+            return "none", {"domain": dmarc_domain, "record": "not_found"}
+
+        parsed = parse_dmarc_record(dmarc_record)
+        policy = parsed.get("p", "none").lower()
+        sp = parsed.get("sp", policy).lower()
+        pct = int(parsed.get("pct", "100"))
+        adkim = parsed.get("adkim", "r").lower()  # relaxed (r) or strict (s)
+        aspf = parsed.get("aspf", "r").lower()
+
+        details = {
+            "domain": dmarc_domain,
+            "record": dmarc_record,
+            "policy": policy,
+            "subdomain_policy": sp,
+            "pct": pct,
+            "adkim": "strict" if adkim == "s" else "relaxed",
+            "aspf": "strict" if aspf == "s" else "relaxed",
+        }
+        return policy, details
+
+    except Exception as e:
+        return "none", {"error": str(e), "domain": dmarc_domain}
+
+
+# ---------------------------------------------------------------------------
+# Main analyzer
+# ---------------------------------------------------------------------------
+
+def get_first_trusted_hop_ip(email: ParsedEmail) -> str | None:
+    """Extract IP from the first trusted Received header (newest hop)."""
+    from backend.app.analyzers.headers import parse_received_header
+
+    for rcv in email.received:
+        parsed = parse_received_header(rcv)
+        ip = parsed.get("from_ip")
+        if ip:
+            return ip
+    return None
+
+
+def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
+    """Run SPF, DKIM, DMARC checks with alignment."""
+    res = AuthResult()
+
+    # Parse existing Authentication-Results header if present
+    auth_header = email.authentication_results
+    if auth_header:
+        res.auth_results_header = auth_header
+        res.auth_results_parsed = parse_auth_results_header(auth_header)
+
+    # Get IP for SPF: first trusted hop (newest Received header)
+    sender_ip = get_first_trusted_hop_ip(email)
+
+    # Use Return-Path as envelope sender for SPF
+    envelope_sender = email.return_path
+    helo_domain = ""
+    # Extract HELO from first Received header
+    from backend.app.analyzers.headers import parse_received_header
+    if email.received:
+        parsed = parse_received_header(email.received[0])
+        helo_domain = parsed.get("from_host", "")
+
+    # --- SPF ---
+    spf_result, spf_details = check_spf(sender_ip or "127.0.0.1", envelope_sender, helo_domain)
+    res.spf = spf_result
+    res.spf_domain = envelope_sender.split("@")[-1] if "@" in envelope_sender else ""
+    res.details["spf"] = spf_details
+
+    # --- DKIM ---
+    dkim_result, dkim_details = check_dkim(raw_eml)
+    res.dkim = dkim_result
+    res.dkim_domain = dkim_details.get("domain", "")
+    res.dkim_selector = dkim_details.get("selector", "")
+    res.details["dkim"] = dkim_details
+
+    # --- DMARC ---
+    from_domain = email.from_addr.split("@")[-1] if "@" in email.from_addr else ""
+    dmarc_policy, dmarc_details = check_dmarc(from_domain)
+    res.dmarc_policy = dmarc_policy
+    res.dmarc_subdomain_policy = dmarc_details.get("subdomain_policy", "none")
+    res.dmarc_pct = dmarc_details.get("pct", 100)
+    res.details["dmarc"] = dmarc_details
+
+    # DMARC pass requires SPF pass OR DKIM pass WITH alignment
+    spf_aligned = domains_align(res.spf_domain, from_domain, dmarc_details.get("aspf", "relaxed"))
+    dkim_aligned = domains_align(res.dkim_domain, from_domain, dmarc_details.get("adkim", "relaxed"))
+
+    res.spf_aligned = spf_aligned
+    res.dkim_aligned = dkim_aligned
+
+    # Determine DMARC result
+    spf_pass = res.spf == "pass"
+    dkim_pass = res.dkim == "pass"
+
+    if (spf_pass and spf_aligned) or (dkim_pass and dkim_aligned):
+        res.dmarc = "pass"
+    elif res.spf in ("fail", "softfail") and res.dkim in ("fail", "none") and dmarc_policy in ("reject", "quarantine"):
+        res.dmarc = "fail"
+    else:
+        res.dmarc = "fail" if dmarc_policy in ("reject", "quarantine") else "none"
+
+    # --- Signals ---
+    if res.spf == "fail":
+        res.add_signal(
+            name="spf_fail",
+            severity=Severity.high,
+            weight=1.0,
+            evidence=f"SPF fail for {res.spf_domain} (IP: {sender_ip})",
+            category="auth",
+        )
+    elif res.spf == "softfail":
+        res.add_signal(
+            name="spf_softfail",
+            severity=Severity.med,
+            weight=0.7,
+            evidence=f"SPF softfail for {res.spf_domain} (IP: {sender_ip})",
+            category="auth",
+        )
+    elif res.spf == "none":
+        res.add_signal(
+            name="spf_none",
+            severity=Severity.low,
+            weight=0.3,
+            evidence=f"No SPF record for {res.spf_domain}",
+            category="auth",
+        )
+    elif res.spf == "pass":
+        res.add_signal(
+            name="spf_pass",
+            severity=Severity.info,
+            weight=0.1,
+            evidence=f"SPF pass for {res.spf_domain}",
+            category="auth",
+        )
+
+    if res.dkim == "fail":
+        res.add_signal(
+            name="dkim_fail",
+            severity=Severity.high,
+            weight=1.0,
+            evidence=f"DKIM verification failed (d={res.dkim_domain}, s={res.dkim_selector})",
+            category="auth",
+        )
+    elif res.dkim == "none":
+        res.add_signal(
+            name="dkim_none",
+            severity=Severity.low,
+            weight=0.3,
+            evidence="No valid DKIM signature found",
+            category="auth",
+        )
+    elif res.dkim == "pass":
+        res.add_signal(
+            name="dkim_pass",
+            severity=Severity.info,
+            weight=0.1,
+            evidence=f"DKIM pass (d={res.dkim_domain}, s={res.dkim_selector})",
+            category="auth",
+        )
+
+    if not res.spf_aligned:
+        res.add_signal(
+            name="spf_misaligned",
+            severity=Severity.med,
+            weight=0.6,
+            evidence=f"SPF domain ({res.spf_domain}) not aligned with From domain ({from_domain})",
+            category="alignment",
+        )
+    if not res.dkim_aligned:
+        res.add_signal(
+            name="dkim_misaligned",
+            severity=Severity.med,
+            weight=0.6,
+            evidence=f"DKIM domain ({res.dkim_domain}) not aligned with From domain ({from_domain})",
+            category="alignment",
+        )
+
+    if res.dmarc == "fail":
+        res.add_signal(
+            name="dmarc_fail",
+            severity=Severity.high,
+            weight=1.0,
+            evidence=f"DMARC fail (policy={res.dmarc_policy}, SPF aligned={spf_aligned}, DKIM aligned={dkim_aligned})",
+            category="auth",
+        )
+    elif res.dmarc == "none":
+        res.add_signal(
+            name="dmarc_none",
+            severity=Severity.low,
+            weight=0.3,
+            evidence=f"No DMARC policy or policy=none for {from_domain}",
+            category="auth",
+        )
+    elif res.dmarc == "pass":
+        res.add_signal(
+            name="dmarc_pass",
+            severity=Severity.info,
+            weight=0.1,
+            evidence=f"DMARC pass (policy={res.dmarc_policy})",
+            category="auth",
+        )
+
+    res.flags = [s.name for s in res.signals]
+    return res
