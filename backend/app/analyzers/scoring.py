@@ -1,0 +1,308 @@
+"""Scoring and verdict calculation per CLAUDE.md section 6.8."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any
+
+from ..config import get_settings
+from ..schemas import Signal, Severity
+
+
+# Severity multipliers for noisy-OR combination
+SEVERITY_MULTIPLIER = {
+    Severity.info: 0.0,
+    Severity.low: 0.25,
+    Severity.med: 0.6,
+    Severity.high: 1.0,
+}
+
+
+class OriginAssessment(str, Enum):
+    """Origin assessment result types."""
+    COMPROMISED_ACCOUNT = "compromised_account"
+    SPOOFED_DOMAIN = "spoofed_domain"
+    ANONYMIZED_INFRASTRUCTURE = "anonymized_infrastructure"
+    DIRECT_ACTOR_INFRASTRUCTURE = "direct_actor_infrastructure"
+    UNKNOWN = "unknown"
+
+
+@dataclass
+class VerdictResult:
+    """Final verdict with confidence and reasons."""
+    verdict: str = "legitimate"
+    score: float = 0.0  # 0-100
+    confidence: float = 0.0  # 0-1
+    origin_assessment: str = "unknown"
+    origin_confidence: float = 0.0
+    reasons: list[str] = field(default_factory=list)
+    signals: list[Any] = field(default_factory=list)  # For compatibility
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "verdict": self.verdict,
+            "score": self.score,
+            "confidence": self.confidence,
+            "origin_assessment": self.origin_assessment,
+            "origin_confidence": self.origin_confidence,
+            "reasons": self.reasons,
+        }
+
+
+def calculate_risk_score(signals: list[Signal], ml_phish_prob: float = 0.0) -> float:
+    """
+    Calculate risk score using noisy-OR formula.
+
+    risk = 1 - Π(1 - w_i * s_i)
+    where w_i is signal weight and s_i is severity multiplier.
+
+    Then blend with ML probability:
+    final = 0.6 * rules_risk + 0.4 * ml_phish_prob
+    """
+    if not signals and ml_phish_prob == 0.0:
+        return 0.0
+
+    # Noisy-OR combination
+    product = 1.0
+    for sig in signals:
+        severity_mult = SEVERITY_MULTIPLIER.get(sig.severity, 0.0)
+        contribution = sig.weight * severity_mult
+        # Clamp contribution to [0, 1]
+        contribution = max(0.0, min(1.0, contribution))
+        product *= (1.0 - contribution)
+
+    rules_risk = 1.0 - product
+
+    # Get weights from settings
+    settings = get_settings()
+    rule_weight = settings.rule_weight
+    ml_weight = settings.ml_weight
+
+    # Blend with ML probability
+    final_risk = (rule_weight * rules_risk) + (ml_weight * ml_phish_prob)
+
+    # Scale to 0-100
+    return min(100.0, final_risk * 100)
+
+
+def determine_verdict(score: float) -> str:
+    """
+    Determine verdict label based on score.
+
+    Bands:
+    - 0-24: legitimate
+    - 25-49: suspicious
+    - 50-74: likely phishing/fraud
+    - 75-100: high-risk
+    """
+    if score <= 24:
+        return "legitimate"
+    elif score <= 49:
+        return "suspicious"
+    elif score <= 74:
+        return "likely phishing"
+    else:
+        return "high-risk"
+
+
+def get_sub_label(signals: list[Signal], score: float) -> str:
+    """
+    Determine sub-label based on signal types.
+
+    Sub-labels: spoofed, impersonation, phishing, bec, malware-delivery, compromised-account
+    Only returns a sub-label for non-legitimate verdicts.
+    """
+    # Don't add sub-label for legitimate verdicts
+    if score <= 24:
+        return ""
+
+    signal_names = {s.name for s in signals}
+
+    # Check for compromised account (SPF/DKIM pass but Reply-To differs)
+    if "reply_to_mismatch" in signal_names or "auth_reply_to_mismatch" in signal_names:
+        return "compromised-account"
+
+    # Check for BEC patterns
+    bec_patterns = {"urgency_language", "payment_diversion", "gift_card_request",
+                    "credential_harvesting", "confidentiality_request"}
+    if signal_names & bec_patterns:
+        return "bec"
+
+    # Check for authentication failures
+    if "spf_fail" in signal_names or "dkim_fail" in signal_names:
+        return "spoofed"
+
+    # Check for executive impersonation
+    if "exec_impersonation" in signal_names:
+        return "impersonation"
+
+    # Check for malware delivery
+    if "malicious_attachment" in signal_names or "dangerous_extension" in signal_names:
+        return "malware-delivery"
+
+    # Default to phishing if high risk
+    return "phishing"
+
+
+def calculate_confidence(
+    signals: list[Signal],
+    origin_trust: float,
+    auth_pass: bool,
+    errors: list[str],
+) -> float:
+    """
+    Calculate confidence score (0-1).
+
+    Higher when many independent signals agree and verification succeeded.
+    Lower when headers are missing or offline lookups failed.
+    """
+    # Start with base confidence based on origin trust
+    confidence = origin_trust
+
+    # Boost for consistent high-severity signals
+    high_count = sum(1 for s in signals if s.severity == Severity.high)
+    if high_count >= 2:
+        confidence = min(1.0, confidence + 0.1)
+    elif high_count == 0 and signals:
+        confidence *= 0.8
+
+    # Adjust for authentication status
+    if auth_pass:
+        confidence = min(1.0, confidence * 1.1)
+
+    # Penalize for errors
+    if errors:
+        confidence *= (0.7 ** len(errors))
+
+    return max(0.0, min(1.0, confidence))
+
+
+def determine_origin_assessment(
+    auth_result: Any,
+    origin_hops: list[dict],
+    trusted_relays: list[str],
+) -> tuple[str, float]:
+    """
+    Determine origin assessment and confidence.
+
+    Returns (origin_assessment, confidence).
+    """
+    if not origin_hops:
+        return OriginAssessment.UNKNOWN.value, 0.3
+
+    # Check SPF/DKIM pass
+    spf_pass = getattr(auth_result, 'spf', 'none') == 'pass' if auth_result else False
+    dkim_pass = getattr(auth_result, 'dkim', 'none') == 'pass' if auth_result else False
+    dmarc_result = getattr(auth_result, 'dmarc', 'none') if auth_result else 'none'
+
+    # Get first public hop (handle both 'ip' and 'from_ip' keys)
+    public_hops = []
+    for h in origin_hops:
+        ip = h.get('from_ip') or h.get('ip', '')
+        if ip and not _is_private_ip(ip):
+            public_hops.append(h)
+
+    if not public_hops:
+        return OriginAssessment.UNKNOWN.value, 0.5
+
+    first_hop = public_hops[0]
+    first_ip = first_hop.get('from_ip') or first_hop.get('ip', '')
+
+    # Check if first hop is from a trusted relay
+    first_by_host = first_hop.get('by_host', '').lower()
+    first_from_host = first_hop.get('from_host', '').lower()
+
+    # Check for anonymized infrastructure (Tor, VPN, proxy)
+    if first_hop.get('is_tor_exit', False) or first_hop.get('is_vpn_proxy', False):
+        return OriginAssessment.ANONYMIZED_INFRASTRUCTURE.value, 0.6
+
+    # Check if the hop appears to be from a trusted internal relay
+    # Internal emails often go through internal relays that may not be in trusted_relays_list
+    is_internal_relay = first_by_host in trusted_relays or any(
+        trust in first_by_host for trust in trusted_relays
+    )
+    is_internal_sending = first_from_host in trusted_relays or any(
+        trust in first_from_host for trust in trusted_relays
+    )
+
+    # For internal emails with SPF/DKIM pass, this is a normal internal send
+    if (spf_pass or dkim_pass) and (is_internal_relay or is_internal_sending):
+        return OriginAssessment.DIRECT_ACTOR_INFRASTRUCTURE.value, 0.9
+
+    # Cloud hosting but with authentication pass - could be legitimate
+    # (e.g., internal mail server in the cloud)
+    if first_hop.get('is_cloud', False) and (spf_pass or dkim_pass):
+        return OriginAssessment.DIRECT_ACTOR_INFRASTRUCTURE.value, 0.7
+
+    # For internal domains without auth, or with passing auth
+    # Check if the from_host matches a corporate domain pattern
+    if first_hop.get('is_private', False) and not is_internal_relay:
+        # Private IP from unknown relay - could be internal
+        return OriginAssessment.DIRECT_ACTOR_INFRASTRUCTURE.value, 0.6
+
+    # SPF/DKIM pass but Reply-To differs - could be forwarding or compromise
+    if spf_pass or dkim_pass:
+        return OriginAssessment.COMPROMISED_ACCOUNT.value, 0.8
+
+    # SPF fail and/or DMARC fail/quarantine suggests spoofed domain
+    if not spf_pass and not dkim_pass:
+        if dmarc_result in ('fail', 'quarantine'):
+            return OriginAssessment.SPOOFED_DOMAIN.value, 0.8
+
+    # Default to unknown for ambiguous cases
+    return OriginAssessment.UNKNOWN.value, 0.5
+
+
+def _is_private_ip(ip: str) -> bool:
+    """Check if IP is private."""
+    if not ip:
+        return True
+    private_prefixes = ('10.', '172.16.', '172.17.', '172.18.', '172.19.', '172.20.',
+                        '172.21.', '172.22.', '172.23.', '172.24.', '172.25.', '172.26.',
+                        '172.27.', '172.28.', '172.29.', '172.30.', '172.31.', '192.168.',
+                        '127.', '169.254.', '100.64.')
+    return any(ip.startswith(p) for p in private_prefixes) or ip == '::1'
+
+
+def compute_verdict(
+    signals: list[Signal],
+    ml_phish_prob: float,
+    auth_result: Any,
+    origin_hops: list[dict],
+    errors: list[str],
+) -> VerdictResult:
+    """
+    Compute final verdict from all analyzer results.
+    """
+    # Calculate risk score
+    score = calculate_risk_score(signals, ml_phish_prob)
+
+    # Calculate confidence
+    origin_assessment, origin_conf = determine_origin_assessment(
+        auth_result, origin_hops, get_settings().trusted_relays_list
+    )
+    auth_pass = getattr(auth_result, 'spf', 'none') == 'pass' or getattr(auth_result, 'dkim', 'none') == 'pass'
+    confidence = calculate_confidence(signals, origin_conf, auth_pass, errors)
+
+    # Determine verdict label
+    verdict = determine_verdict(score)
+
+    # Get sub-label (only for non-legitimate verdicts)
+    sub_label = get_sub_label(signals, score)
+    if sub_label:
+        verdict = f"{verdict} ({sub_label})"
+
+    # Get top 5 reasons
+    reasons = []
+    sorted_signals = sorted(signals, key=lambda s: SEVERITY_MULTIPLIER.get(s.severity, 0) * s.weight, reverse=True)
+    for sig in sorted_signals[:5]:
+        reasons.append(f"{sig.evidence} [{sig.severity}]")
+
+    return VerdictResult(
+        verdict=verdict,
+        score=score,
+        confidence=confidence,
+        origin_assessment=origin_assessment,  # Already a string
+        origin_confidence=origin_conf,
+        reasons=reasons,
+    )
