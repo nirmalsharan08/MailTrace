@@ -1,0 +1,462 @@
+"""Domain Intelligence analyzer: WHOIS, DNS, lookalike detection per CLAUDE.md 6.5."""
+from __future__ import annotations
+
+import ipaddress
+import re
+import socket
+import unicodedata
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import dns.resolver
+import dns.exception
+import tldextract
+import whois
+
+from ..config import get_settings, load_brands
+from ..schemas import AnalyzerResult, Signal, Severity
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+def _get_settings():
+    """Get current settings (allows dynamic changes)."""
+    return get_settings()
+
+
+def _is_offline_mode() -> bool:
+    return _get_settings().offline_mode
+
+
+@lru_cache(maxsize=256)
+def dns_txt_cached(domain: str) -> list[str]:
+    """Fetch TXT records with caching."""
+    import dns.resolver
+    import socket
+    if _is_offline_mode():
+        return []
+    try:
+        resolver = dns.resolver.Resolver()
+        resolver.timeout = 3
+        resolver.lifetime = 3
+        answers = resolver.resolve(domain, "TXT")
+        return [r.data.to_text().strip('"') for r in answers]
+    except Exception:
+        return []
+
+
+@lru_cache(maxsize=256)
+def dns_a_cached(domain: str) -> list[str]:
+    """Fetch A records with caching."""
+    if _is_offline_mode():
+        return []
+    try:
+        resolver = dns.resolver.Resolver()
+        resolver.timeout = 3
+        resolver.lifetime = 3
+        answers = resolver.resolve(domain, "A")
+        return [r.data.address for r in answers]
+    except Exception:
+        return []
+
+
+@lru_cache(maxsize=256)
+def dns_mx_cached(domain: str) -> list[str]:
+    """Fetch MX records with caching."""
+    if _is_offline_mode():
+        return []
+    try:
+        resolver = dns.resolver.Resolver()
+        resolver.timeout = 3
+        resolver.lifetime = 3
+        answers = resolver.resolve(domain, "MX")
+        # Return exchange hostnames, not preference values
+        return [r.exchange.to_text().rstrip('.').lower() for r in answers]
+    except Exception:
+        return []
+
+
+@lru_cache(maxsize=256)
+def dns_ns_cached(domain: str) -> list[str]:
+    """Fetch NS records with caching."""
+    if _is_offline_mode():
+        return []
+    try:
+        resolver = dns.resolver.Resolver()
+        resolver.timeout = 3
+        resolver.lifetime = 3
+        answers = resolver.resolve(domain, "NS")
+        return [r.to_text().rstrip('.').lower() for r in answers]
+    except Exception:
+        return []
+
+
+def whois_lookup(domain: str) -> dict[str, Any]:
+    """WHOIS lookup for domain age, registrar, etc."""
+    if _is_offline_mode():
+        return {"error": "offline_mode"}
+    try:
+        w = whois.whois(domain)
+        return {
+            "creation_date": w.creation_date,
+            "registrar": w.registrar,
+            "registrant_country": getattr(w, "country", None),
+            "name_servers": w.name_servers,
+        }
+    except Exception as e:
+        return {"error": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# Lookalike detection
+# ---------------------------------------------------------------------------
+
+CONFUSABLES = {
+    '0': 'o', '1': 'l', '2': None, '3': None, '4': None, '5': None, '6': None,
+    '7': None, '8': 'b', '9': None, 'a': 'a', 'e': 'e', 'g': 'g', 'i': 'i',
+    'l': 'l', 'o': 'o', 's': 's', 'b': 'b',
+}
+
+# Unicode confusables map for common homoglyphs (Cyrillic, Greek, etc.)
+# Maps Unicode codepoints that look like Latin letters to their Latin equivalents
+UNICODE_CONFUSABLES = {
+    # Cyrillic
+    'а': 'a',  # а (Cyrillic small A)
+    'е': 'e',  # е (Cyrillic small E)
+    'о': 'o',  # о (Cyrillic small O)
+    'р': 'p',  # р (Cyrillic small ER)
+    'с': 'c',  # с (Cyrillic small ES)
+    'х': 'x',  # х (Cyrillic small HA)
+    'ю': 'y',  # ю (Cyrillic small YU) - not a direct homoglyph
+    # Greek
+    'α': 'a',  # α (Greek small Alpha)
+    'ε': 'e',  # ε (Greek small Epsilon)
+    'ο': 'o',  # ο (Greek small Omicron)
+    'π': 'p',  # π (Greek small Pi)
+    'ρ': 'r',  # ρ (Greek small Rho)
+    'σ': 'c',  # σ (Greek small Sigma)
+    'τ': 't',  # τ (Greek small Tau)
+    'υ': 'y',  # υ (Greek small Upsilon)
+}
+
+
+def normalize_homoglyphs(text: str) -> str:
+    """Normalize homoglyph characters to ASCII equivalents.
+
+    Handles both ASCII confusables (via CONFUSABLES map) and Unicode homoglyphs
+    (Cyrillic, Greek, etc.) that visually resemble Latin letters.
+    """
+    result = []
+    for char in text.lower():
+        # First check Unicode confusables (Cyrillic, Greek, etc.)
+        if char in UNICODE_CONFUSABLES:
+            result.append(UNICODE_CONFUSABLES[char])
+            continue
+        # Then check standard ASCII confusables
+        normalized = unicodedata.normalize('NFKD', char)
+        if normalized in CONFUSABLES and CONFUSABLES[normalized]:
+            result.append(CONFUSABLES[normalized])
+        else:
+            result.append(char)
+    return ''.join(result)
+
+
+def levenshtein_distance(s1: str, s2: str) -> int:
+    """Calculate Levenshtein distance between two strings."""
+    if len(s1) < len(s2):
+        return levenshtein_distance(s2, s1)
+    if len(s2) == 0:
+        return len(s1)
+    previous_row = range(len(s2) + 1)
+    for i, c1 in enumerate(s1):
+        current_row = [i + 1]
+        for j, c2 in enumerate(s2):
+            insertions = previous_row[j + 1] + 1
+            deletions = current_row[j] + 1
+            substitutions = previous_row[j] + (c1 != c2)
+            current_row.append(min(insertions, deletions, substitutions))
+        previous_row = current_row
+    return previous_row[-1]
+
+
+def detect_lookalikes(domain: str, brands: list[str] | None = None) -> list[dict[str, Any]]:
+    """Detect lookalike domains for known brands."""
+    if brands is None:
+        brands = load_brands()
+
+    results = []
+    domain = domain.lower()
+
+    # Extract the domain part (without www, etc.)
+    ext = tldextract.extract(domain)
+    domain_label = ext.domain or ""
+
+    for brand in brands:
+        brand_lower = brand.lower()
+
+        # Levenshtein distance <= 2 on domain label
+        if domain_label and levenshtein_distance(domain_label, brand_lower) <= 2:
+            results.append({
+                "type": "levenshtein",
+                "brand": brand,
+                "domain": domain_label,
+                "distance": levenshtein_distance(domain_label, brand_lower),
+            })
+
+        # Homoglyph detection
+        normalized_domain = normalize_homoglyphs(domain_label)
+        if domain_label != normalized_domain and brand_lower == normalized_domain:
+            results.append({
+                "type": "homoglyph",
+                "brand": brand,
+                "domain": domain_label,
+                "normalized": normalized_domain,
+            })
+
+        # Punycode domain detection
+        if domain.startswith('xn--'):
+            try:
+                import idna
+                # Decode punycode to Unicode
+                labels = domain.split('.')
+                decoded_labels = []
+                for label in labels:
+                    if label.startswith('xn--'):
+                        try:
+                            decoded_label = idna.decode(label)
+                            decoded_labels.append(decoded_label)
+                        except Exception:
+                            decoded_labels.append(label)
+                    else:
+                        decoded_labels.append(label)
+                decoded = '.'.join(decoded_labels)
+                # Check both the raw decoded and normalized versions
+                # (normalized handles Unicode confusables like Cyrillic)
+                if brand_lower in decoded.lower() or brand_lower in normalize_homoglyphs(decoded).lower():
+                    results.append({
+                        "type": "punycode",
+                        "brand": brand,
+                        "domain": domain,
+                        "decoded": decoded,
+                        "decoded_normalized": normalize_homoglyphs(decoded).lower() if decoded != normalize_homoglyphs(decoded) else None,
+                    })
+            except Exception:
+                pass
+
+    return results
+
+
+def detect_brand_in_subdomain(domain: str, brands: list[str] | None = None) -> list[dict[str, Any]]:
+    """Detect brand name embedded in subdomain."""
+    if brands is None:
+        brands = load_brands()
+
+    results = []
+    domain = domain.lower()
+
+    ext = tldextract.extract(domain)
+    subdomain = ext.subdomain
+
+    if subdomain:
+        for brand in brands:
+            if brand.lower() in subdomain:
+                results.append({
+                    "type": "brand_in_subdomain",
+                    "brand": brand,
+                    "subdomain": subdomain,
+                    "domain": ext.domain + "." + ext.suffix,
+                })
+
+    return results
+
+
+def detect_combosquatting(domain: str, brands: list[str] | None = None) -> list[dict[str, Any]]:
+    """Detect combosquatting patterns like brand-secure-login.com."""
+    if brands is None:
+        brands = load_brands()
+
+    results = []
+    domain = domain.lower()
+
+    ext = tldextract.extract(domain)
+    domain_label = ext.domain or ""
+
+    # Common login-related keywords
+    keywords = ['login', 'signin', 'sign-in', 'verify', 'secure', 'account', 'update', 'secure-login']
+
+    for brand in brands:
+        brand_lower = brand.lower()
+        for kw in keywords:
+            pattern = f"{brand_lower}-{kw}"
+            if pattern in domain_label or domain_label.startswith(f"{brand_lower}{kw}"):
+                results.append({
+                    "type": "combosquatting",
+                    "brand": brand,
+                    "domain": domain_label,
+                    "pattern": pattern,
+                })
+
+    return results
+
+
+def analyze_domain(domain: str) -> dict[str, Any]:
+    """Full domain intelligence analysis."""
+    result = {
+        "domain": domain,
+        "whois": {},
+        "dns": {},
+        "lookalikes": [],
+        "age_days": None,
+    }
+
+    # WHOIS
+    whois_data = whois_lookup(domain)
+    result["whois"] = whois_data
+
+    # Domain age from WHOIS
+    if whois_data.get("creation_date"):
+        try:
+            from datetime import datetime, timezone
+            creation = whois_data["creation_date"]
+            if isinstance(creation, list):
+                creation = creation[0]
+            if isinstance(creation, str):
+                # Try parsing various date formats
+                for fmt in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d", "%d-%m-%Y", "%m/%d/%Y"]:
+                    try:
+                        creation_dt = datetime.strptime(creation, fmt)
+                        break
+                    except ValueError:
+                        continue
+                else:
+                    creation_dt = None
+            elif hasattr(creation, 'datetime'):
+                creation_dt = creation.datetime
+            else:
+                creation_dt = None
+
+            if creation_dt:
+                result["age_days"] = (datetime.now(timezone.utc) - creation_dt.replace(tzinfo=timezone.utc)).days
+        except Exception:
+            pass
+
+    # DNS records
+    result["dns"] = {
+        "a": dns_a_cached(domain),
+        "mx": dns_mx_cached(domain),
+        "ns": dns_ns_cached(domain),
+        "txt": dns_txt_cached(domain),
+    }
+
+    # Lookalike detection
+    brands = load_brands()
+    result["lookalikes"] = detect_lookalikes(domain, brands)
+    result["lookalikes"].extend(detect_brand_in_subdomain(domain, brands))
+    result["lookalikes"].extend(detect_combosquatting(domain, brands))
+
+    return result
+
+
+class DomainIntelResult(AnalyzerResult):
+    """Result of domain intelligence analysis."""
+    domain: str = ""
+    age_days: int | None = None
+    registrar: str = ""
+    mx_records: list[str] = []
+    lookalikes: list[dict[str, Any]] = []
+    flags: list[str] = []
+
+
+def analyze_domain_intel(email: Any) -> DomainIntelResult:
+    """Analyze domains from an email (sender, return-path, reply-to, links)."""
+    res = DomainIntelResult()
+
+    domains_to_check = set()
+
+    # Extract domains from email
+    if hasattr(email, 'from_addr') and email.from_addr:
+        domain = email.from_addr.split('@')[-1] if '@' in email.from_addr else ''
+        if domain:
+            domains_to_check.add(domain)
+
+    if hasattr(email, 'return_path') and email.return_path:
+        domain = email.return_path.split('@')[-1] if '@' in email.return_path else ''
+        if domain:
+            domains_to_check.add(domain)
+
+    if hasattr(email, 'reply_to') and email.reply_to:
+        domain = email.reply_to.split('@')[-1] if '@' in email.reply_to else ''
+        if domain:
+            domains_to_check.add(domain)
+
+    # Extract domains from links
+    if hasattr(email, 'links'):
+        from urllib.parse import urlparse
+        for link in email.links:
+            url = link.get('url', '')
+            if url:
+                try:
+                    parsed = urlparse(url)
+                    if parsed.netloc:
+                        domains_to_check.add(parsed.netloc.lower())
+                except Exception:
+                    pass
+
+    # Analyze each domain
+    all_lookalikes = []
+    for domain in domains_to_check:
+        info = analyze_domain(domain)
+
+        # Add signals based on findings
+        if info.get("age_days") is not None:
+            if info["age_days"] < 30:
+                res.add_signal(
+                    name="domain_age_high",
+                    severity=Severity.high,
+                    weight=1.0,
+                    evidence=f"Domain {domain} is only {info['age_days']} days old",
+                    category="domain",
+                )
+            elif info["age_days"] < 90:
+                res.add_signal(
+                    name="domain_age_medium",
+                    severity=Severity.med,
+                    weight=0.6,
+                    evidence=f"Domain {domain} is only {info['age_days']} days old",
+                    category="domain",
+                )
+
+        if info.get("whois", {}).get("registrar"):
+            res.registrar = info["whois"]["registrar"]
+
+        if info["dns"].get("mx") == [] and domains_to_check:
+            # No MX record but used for sending - suspicious
+            res.add_signal(
+                name="no_mx_record",
+                severity=Severity.med,
+                weight=0.6,
+                evidence=f"Domain {domain} has no MX record but is sending mail",
+                category="domain",
+            )
+
+        all_lookalikes.extend(info.get("lookalikes", []))
+
+    res.domain = ", ".join(list(domains_to_check))[:100]
+    res.lookalikes = all_lookalikes
+    res.mx_records = [m for info in [analyze_domain(d) for d in domains_to_check] for m in info.get("dns", {}).get("mx", []) if m][:10]
+
+    # Add lookalike signals
+    for lk in all_lookalikes:
+        res.add_signal(
+            name="lookalike_domain",
+            severity=Severity.high,
+            weight=1.0,
+            evidence=f"Domain looks like brand '{lk.get('brand', 'unknown')}' via {lk.get('type')}: {lk.get('domain', '')}",
+            category="domain",
+        )
+        res.flags.append(f"lookalike:{lk.get('type')}")
+
+    return res
