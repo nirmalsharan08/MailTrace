@@ -14,12 +14,24 @@
     },
     "192.0.2.20": {
       "country": "United States",
-      "region": "Texas",
-      "city": "Austin",
-      "lat": 30.2672,
-      "lon": -97.7431,
-      "asn": "AS67890",
-      "asn_org": "Internal Corp",
+      "region": "Virginia",
+      "city": "Ashburn",
+      "lat": 39.0438,
+      "lon": -77.4874,
+      "asn": "AS44444",
+      "asn_org": "Amazon Technologies Inc.",
+      "is_tor_exit": false,
+      "is_vpn_proxy": false,
+      "is_cloud": true
+    },
+    "192.0.2.100": {
+      "country": "United States",
+      "region": "New York",
+      "city": "New York",
+      "lat": 40.7128,
+      "lon": -74.0060,
+      "asn": "AS55555",
+      "asn_org": "Amazon AWS",
       "is_tor_exit": false,
       "is_vpn_proxy": false,
       "is_cloud": true
@@ -72,17 +84,41 @@
       "is_vpn_proxy": false,
       "is_cloud": true
     },
-    "192.0.2.100": {
-      "country": "United States",
-      "region": "New York",
-      "city": "New York",
-      "lat": 40.7128,
-      "lon": -74.0060,
-      "asn": "AS55555",
-      "asn_org": "Amazon AWS",
+    "203.0.113.50": {
+      "country": "Netherlands",
+      "region": "North Holland",
+      "city": "Amsterdam",
+      "lat": 52.3676,
+      "lon": 4.9041,
+      "asn": "AS66666",
+      "asn_org": "Cloudflare Inc.",
       "is_tor_exit": false,
       "is_vpn_proxy": false,
       "is_cloud": true
+    },
+    "203.0.113.100": {
+      "country": "Japan",
+      "region": "Tokyo",
+      "city": "Tokyo",
+      "lat": 35.6762,
+      "lon": 139.6503,
+      "asn": "AS77777",
+      "asn_org": "NEC Corporation",
+      "is_tor_exit": true,
+      "is_vpn_proxy": false,
+      "is_cloud": false
+    },
+    "203.0.113.51": {
+      "country": "Canada",
+      "region": "Ontario",
+      "city": "Toronto",
+      "lat": 43.6532,
+      "lon": -79.3832,
+      "asn": "AS88888",
+      "asn_org": "Rogers Communications",
+      "is_tor_exit": false,
+      "is_vpn_proxy": false,
+      "is_cloud": false
     }
   },
   "domains": {
@@ -126,7 +162,7 @@
       "creation_date": "N/A",
       "registrar": "N/A",
       "is_suspicious": true,
-      "note": "Onion domain -Tor hidden service"
+      "note": "Onion domain - Tor hidden service"
     }
   }
 }
