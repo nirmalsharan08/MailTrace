@@ -3,8 +3,8 @@ To: target@victim.com
 Subject: Confidential Document
 Message-ID: <tor-msg-2024@onion>
 Date: Mon, 19 Nov 2024 14:00:00 +0000
-Received: from unknown ([198.51.100.1]) by mail.server.com; Mon, 19 Nov 2024 14:00:05 +0000
-Received: from 198.51.100.1 (unknown [198.51.100.1])
+Received: from unknown ([203.0.113.100]) by mail.server.com; Mon, 19 Nov 2024 14:00:05 +0000
+Received: from 203.0.113.100 (unknown [203.0.113.100])
     by mx.example.com with SMTP
     id = ABCD1234
     for <target@victim.com>; Mon, 19 Nov 2024 14:00:10 +0000

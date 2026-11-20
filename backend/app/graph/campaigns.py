@@ -246,9 +246,10 @@ def persist_campaign(email: Email, campaign_id: int | None = None) -> int:
             return campaign.id
 
         # Create new campaign
+        now = datetime.utcnow()
         campaign = Campaign(
-            name=f"Campaign-{datetime.utcnow().strftime('%Y%m%d%H%M%S')}",
-            summary={'created_at': datetime.utcnow().isoformat()},
+            name=f"Campaign-{now.strftime('%Y%m%d%H%M%S')}",
+            summary={'created_at': now.isoformat()},
         )
         session.add(campaign)
         session.flush()  # Get the ID
@@ -280,19 +281,86 @@ def _find_existing_campaign_by_shared_ioc(
 
     # For each IOC, check if there's another email with the same IOC
     for ei in email_iocs:
-        # Find other emails with this IOC that already belong to a campaign
+        # Find other emails with this IOC (whether or not they have campaigns yet)
         other_query = session.query(Email).join(
             EmailIOC, Email.id == EmailIOC.email_id
         ).filter(
             EmailIOC.ioc_id == ei.ioc_id,
             Email.id != email.id,
-            Email.campaign_id.isnot(None),
         )
         for other_email in other_query:
+            # If the other email has a campaign, return it
             if other_email.campaign_id:
-                return other_email.campaign
+                campaign = session.query(Campaign).filter(Campaign.id == other_email.campaign_id).first()
+                if campaign:
+                    return campaign
+            else:
+                # If the other email doesn't have a campaign, create a new one that includes both
+                return _create_campaign_with_email_pair(session, email, other_email)
 
     return None
+
+
+def _create_campaign_with_email_pair(
+    session: Session,
+    email1: Email,
+    email2: Email,
+) -> Campaign | None:
+    """
+    Create a new campaign that includes both emails.
+
+    This is used when two emails share an IOC but neither has a campaign yet.
+    """
+    now = datetime.utcnow()
+
+    # Determine campaign name based on the emails
+    subjects = [email1.subject or '', email2.subject or '']
+    name = f"Campaign-{now.strftime('%Y%m%d%H%M%S')}"
+
+    # Try to find a common theme in subjects or domains
+    subject_lower = ' '.join(s.lower() for s in subjects)
+    for keyword in ['security', 'verification', 'urgent', 'account', 'wire', 'payment']:
+        if keyword in subject_lower:
+            name = f"Campaign: {keyword.capitalize()}"
+            break
+
+    # Get IOCs from both emails and find all emails that share them
+    from .models import IOC
+
+    email1_iocs = session.query(EmailIOC).filter(EmailIOC.email_id == email1.id).all()
+    email2_iocs = session.query(EmailIOC).filter(EmailIOC.email_id == email2.id).all()
+
+    # Get all IOC IDs
+    all_ioc_ids = set(ei.ioc_id for ei in email1_iocs) | set(ei.ioc_id for ei in email2_iocs)
+
+    # Find all emails that share any of these IOCs
+    related_emails = session.query(Email).join(
+        EmailIOC, Email.id == EmailIOC.email_id
+    ).filter(
+        EmailIOC.ioc_id.in_(all_ioc_ids),
+        Email.id != email1.id,
+        Email.id != email2.id,
+    ).all()
+
+    # Collect all email IDs to add to the campaign
+    all_email_ids = [email1.id, email2.id] + [e.id for e in related_emails]
+
+    campaign = Campaign(
+        name=name,
+        summary={'created_at': now.isoformat(), 'auto_grouped': True, 'email_ids': [{'email_id': eid} for eid in all_email_ids]},
+    )
+    session.add(campaign)
+    session.flush()
+
+    # Assign all related emails to the new campaign
+    for email_id in all_email_ids:
+        email = session.query(Email).filter(Email.id == email_id).first()
+        if email:
+            email.campaign_id = campaign.id
+
+    session.commit()
+
+    return campaign
 
 
 def get_campaign_emails(campaign_id: int) -> list[dict[str, Any]]:
@@ -324,7 +392,7 @@ def get_shared_iocs_for_campaign(campaign_id: int) -> dict[str, list[str]]:
     """
     Get shared IOCs for a campaign.
 
-    Returns dict with 'ips', 'domains', 'urls', 'emails', 'hashes'.
+    Returns dict with 'ips', 'domains', 'urls', 'emails', 'hashes', 'asns'.
     """
     session = Session()
 
@@ -339,6 +407,16 @@ def get_shared_iocs_for_campaign(campaign_id: int) -> dict[str, list[str]]:
         'asns': [],
     }
 
+    # Mapping from IOC type (singular) to output key (plural)
+    type_to_key = {
+        'ip': 'ips',
+        'domain': 'domains',
+        'url': 'urls',
+        'email': 'emails',
+        'hash': 'hashes',
+        'asn': 'asns',
+    }
+
     # Collect all IOCs from campaign emails
     email_id_list = [e.id for e in emails]
 
@@ -346,17 +424,17 @@ def get_shared_iocs_for_campaign(campaign_id: int) -> dict[str, list[str]]:
         IOC, EmailIOC.ioc_id == IOC.id
     ).filter(EmailIOC.email_id.in_(email_id_list)).all()
 
-    ioc_values = defaultdict(int)
+    # Count IOCs by type and value
+    ioc_counts_by_type: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for ei, ioc in email_ioc_records:
-        if ioc.value and ioc.type in all_iocs:
-            ioc_values[ioc.value] += 1
+        if ioc.value and ioc.type in type_to_key:
+            ioc_counts_by_type[ioc.type][ioc.value] += 1
 
     # Only include IOCs shared by multiple emails
-    for value, count in ioc_values.items():
-        if count > 1:
-            for t in all_iocs:
-                if t == 'emails':
-                    continue
-                all_iocs[t].append(value)
+    for ioc_type, value_counts in ioc_counts_by_type.items():
+        output_key = type_to_key[ioc_type]
+        for value, count in value_counts.items():
+            if count > 1:
+                all_iocs[output_key].append(value)
 
     return all_iocs

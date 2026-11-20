@@ -242,10 +242,10 @@ To: buyer@marketplace.com
 Subject: Exclusive Offer - Bitcoin Only
 Message-ID: <tor-dark-deal@anonym.onion>
 Date: Mon, 19 Nov 2024 06:00:00 +0000
-Received: from tornode.onion (tor-exit-203-0-113-100.example [198.51.100.1])
+Received: from tornode.onion (tor-exit-203-0-113-100.example [203.0.113.100])
     by mx.example.com (Postfix) with ESMTP id YZAB9012
     for <buyer@marketplace.com>; Mon, 19 Nov 2024 06:00:30 +0000
-Received: from unknown (unknown [198.51.100.1])
+Received: from unknown (unknown [203.0.113.100])
     by tornode.onion (Postfix) with ESMTP
     for <buyer@marketplace.com>; Mon, 19 Nov 2024 06:00:00 +0000
 

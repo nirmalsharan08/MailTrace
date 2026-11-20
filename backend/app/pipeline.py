@@ -20,7 +20,7 @@ from .analyzers.domainintel import analyze_domain_intel
 from .analyzers.urls import analyze_urls_attachments
 from .analyzers.content_ml import analyze_content
 from .analyzers.scoring import compute_verdict
-from .graph.builder import build_ioc_graph, assign_campaign
+from .graph.builder import build_ioc_graph
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,7 @@ class PipelineResult:
         self.content_result = None
         self.verdict_result = None
         self.errors: list[str] = []
+        self.campaign_id: int | None = None  # Assigned during persistence
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -48,6 +49,7 @@ class PipelineResult:
             "confidence": self.verdict_result.confidence if self.verdict_result else 0,
             "reasons": self.verdict_result.reasons if self.verdict_result else [],
             "errors": self.errors,
+            "campaign_id": self.campaign_id,
         }
 
 
@@ -267,9 +269,9 @@ def run_pipeline(raw_email: bytes, filename: str = "email.eml") -> PipelineResul
         result.errors.append(f"Scoring error: {str(e)}")
         result.verdict_result = compute_verdict([], 0.0, None, [], result.errors)
 
-    # 11. Graph update + campaign
+    # 11. Build IOC graph (for API response)
+    graph = None
     try:
-        # Build IOC graph
         graph = build_ioc_graph(
             parsed=result.parsed,
             origin_hops=result.origin_hops,
@@ -278,12 +280,8 @@ def run_pipeline(raw_email: bytes, filename: str = "email.eml") -> PipelineResul
             domain_intel=result.domain_intel,
             verdict=result.verdict_result,
         )
-
-        # Assign to campaign
-        campaign_id = assign_campaign(result, graph)
     except Exception as e:
-        result.errors.append(f"Graph/campaign error: {str(e)}")
-        campaign_id = None
+        result.errors.append(f"Graph build error: {str(e)}")
 
     # 12. Persist (skip in offline mode for testing)
     try:
@@ -307,17 +305,49 @@ def run_pipeline(raw_email: bytes, filename: str = "email.eml") -> PipelineResul
                     raw_path=str(evidence_path),
                 )
                 session.add(email)
+                session.flush()  # Get the ID
+
+                # Persist IOCs for this email
+                _persist_iocs(session, email.id, result.parsed, result.origin_hops, result.ip_intel, result.url_results, result.domain_intel)
+
+                # Check if there's an existing campaign to join
+                from .graph.campaigns import _find_existing_campaign_by_shared_ioc
+                existing_campaign = _find_existing_campaign_by_shared_ioc(session, email)
+
+                if existing_campaign:
+                    email.campaign_id = existing_campaign.id
+                    # Also add any other emails with the same IOCs to this campaign
+                    _propagate_campaign_association(session, email, existing_campaign.id)
+                else:
+                    # Create new campaign
+                    now = datetime.utcnow()
+                    campaign = Campaign(
+                        name=f"Campaign-{now.strftime('%Y%m%d%H%M%S')}",
+                        summary={'created_at': now.isoformat()},
+                    )
+                    session.add(campaign)
+                    session.flush()
+                    email.campaign_id = campaign.id
+                    # Also add any other emails with the same IOCs to this campaign
+                    _propagate_campaign_association(session, email, campaign.id)
+
             else:
                 email.verdict = result.verdict_result.verdict
                 email.risk_score = result.verdict_result.score
                 email.confidence = result.verdict_result.confidence
                 email.summary_json = result.verdict_result.to_dict()
-
-            # Update campaign association
-            if campaign_id:
-                email.campaign_id = campaign_id
+                # Check if it already has a campaign, if not try to find one
+                if not email.campaign_id:
+                    from .graph.campaigns import _find_existing_campaign_by_shared_ioc
+                    campaign = _find_existing_campaign_by_shared_ioc(session, email)
+                    if campaign:
+                        email.campaign_id = campaign.id
+                        _propagate_campaign_association(session, email, campaign.id)
 
             session.commit()
+
+            # Set result campaign_id
+            result.campaign_id = email.campaign_id
     except Exception as e:
         result.errors.append(f"Persistence error: {str(e)}")
 
@@ -368,3 +398,208 @@ def verify_audit_chain() -> dict[str, Any]:
         prev_hash = entry.entry_hash
 
     return {"valid": True, "total_entries": len(entries)}
+
+
+def _persist_iocs(
+    session,
+    email_id: int,
+    parsed: ParsedEmail,
+    origin_hops: list[dict],
+    ip_intel: list[dict],
+    url_results: list[dict],
+    domain_intel: list[dict],
+) -> None:
+    """Persist IOCs for an email."""
+    if not parsed:
+        return
+
+    # Collect IOCs with their roles
+    ioc_data = []
+
+    # Sender domain
+    if parsed.from_addr and '@' in parsed.from_addr:
+        domain = parsed.from_addr.split('@')[1]
+        ioc_data.append(('domain', domain, 'sender_domain'))
+
+    # Reply-To
+    if parsed.reply_to:
+        ioc_data.append(('email', parsed.reply_to, 'reply_to'))
+
+    # Return path domain
+    if parsed.return_path and '@' in parsed.return_path:
+        domain = parsed.return_path.split('@')[1]
+        ioc_data.append(('domain', domain, 'return_path'))
+
+    # Origin IPs from hops
+    for hop in origin_hops:
+        if hop.get('from_ip'):
+            ioc_data.append(('ip', hop['from_ip'], 'origin_ip'))
+
+    # IPs from IP intel
+    for ip_info in ip_intel:
+        if ip_info.get('ip'):
+            ioc_data.append(('ip', ip_info['ip'], 'hopping_ip'))
+
+    # URLs - extract from URLResult which has a links attribute
+    if url_results:
+        # Get links from URLResult
+        links = getattr(url_results, 'links', [])
+        for link in links:
+            if isinstance(link, dict) and link.get('url'):
+                ioc_data.append(('url', link['url'], 'link'))
+                # Also extract domain from URL
+                from urllib.parse import urlparse
+                parsed = urlparse(link['url'])
+                if parsed.netloc:
+                    ioc_data.append(('domain', parsed.netloc, 'link_domain'))
+
+    # Domain intel - extract domains from the result and signals
+    if domain_intel:
+        # Get domain string from the result (contains all analyzed domains)
+        if hasattr(domain_intel, 'domain') and domain_intel.domain:
+            for d in domain_intel.domain.split(','):
+                d = d.strip()
+                if d and '@' in d:
+                    d = d.split('@')[-1]
+                if d:
+                    ioc_data.append(('domain', d, 'sender_domain_intel'))
+
+        # Also check signals for additional domain indicators
+        if hasattr(domain_intel, 'signals'):
+            for sig in domain_intel.signals:
+                # Signal is a Pydantic model, access attributes directly
+                if hasattr(sig, 'evidence') and sig.evidence:
+                    # Extract domain from evidence string if it contains one
+                    evidence = sig.evidence
+                    # Look for domain patterns in the evidence
+                    import re
+                    domain_match = re.search(r'\b([a-zA-Z0-9](?:[a-zA-Z0-9-]+[a-zA-Z0-9])?\.[a-zA-Z]{2,})\b', evidence)
+                    if domain_match:
+                        ioc_data.append(('domain', domain_match.group(1), 'domain_intel'))
+
+    # Deduplicate and persist
+    seen_iocs = set()
+    for ioc_type, value, role in ioc_data:
+        key = (ioc_type, value)
+        if key in seen_iocs:
+            continue
+        seen_iocs.add(key)
+
+        # Find or create IOC
+        ioc = session.query(IOC).filter_by(type=ioc_type, value=str(value)).first()
+        if not ioc:
+            ioc = IOC(type=ioc_type, value=str(value))
+            session.add(ioc)
+            session.flush()
+
+        # Create email-IOC relationship if not exists
+        existing = session.query(EmailIOC).filter_by(email_id=email_id, ioc_id=ioc.id).first()
+        if not existing:
+            email_ioc = EmailIOC(email_id=email_id, ioc_id=ioc.id, role=role)
+            session.add(email_ioc)
+
+
+def _propagate_campaign_association(session, email: Email, campaign_id: int) -> None:
+    """
+    Find other emails with the same IOCs and add them to the same campaign.
+
+    This ensures that emails are properly clustered into campaigns even when
+    processed sequentially. If other emails have different campaigns, merge them.
+    """
+    from .models import Campaign as CampaignModel
+
+    # Get the campaign we're assigning this email to
+    target_campaign = session.query(CampaignModel).filter(CampaignModel.id == campaign_id).first()
+
+    # Get all IOCs for this email
+    email_iocs = session.query(EmailIOC).filter(EmailIOC.email_id == email.id).all()
+
+    # Collect all campaign IDs we need to merge into this one
+    campaign_ids_to_merge = set()
+
+    for ei in email_iocs:
+        # Find all other emails with this IOC (whether or not they have campaigns)
+        other_emails = session.query(Email).join(
+            EmailIOC, Email.id == EmailIOC.email_id
+        ).filter(
+            EmailIOC.ioc_id == ei.ioc_id,
+            Email.id != email.id,
+        ).all()
+
+        for other_email in other_emails:
+            if other_email.campaign_id and other_email.campaign_id != campaign_id:
+                # Found an email with a different campaign - need to merge
+                campaign_ids_to_merge.add(other_email.campaign_id)
+            elif not other_email.campaign_id:
+                # This email doesn't have a campaign yet
+                other_email.campaign_id = campaign_id
+
+    # Merge other campaigns into this one
+    for other_campaign_id in campaign_ids_to_merge:
+        if other_campaign_id == campaign_id:
+            continue
+
+        # Find all emails in the other campaign
+        other_emails = session.query(Email).filter(Email.campaign_id == other_campaign_id).all()
+
+        # Move them to this campaign
+        for other_email in other_emails:
+            other_email.campaign_id = campaign_id
+
+        # Delete the old campaign (but update summary first)
+        other_campaign = session.query(CampaignModel).filter(CampaignModel.id == other_campaign_id).first()
+        if other_campaign:
+            # Get current summary or initialize
+            current_summary = target_campaign.summary if isinstance(target_campaign.summary, dict) else {}
+            old_summary = other_campaign.summary if isinstance(other_campaign.summary, dict) else {}
+
+            # Merge summaries
+            existing_emails = current_summary.get('email_ids', [])
+            old_emails = old_summary.get('email_ids', [])
+            current_summary['email_ids'] = existing_emails + old_emails
+
+            if 'merged' in current_summary:
+                current_summary['merged'].append(other_campaign_id)
+            else:
+                current_summary['merged'] = [other_campaign_id]
+
+            target_campaign.summary = current_summary
+
+        session.query(CampaignModel).filter(CampaignModel.id == other_campaign_id).delete()
+
+    session.commit()
+
+
+def recluster_emails_into_campaigns(session, batch_size: int = 100) -> None:
+    """
+    Re-cluster all emails into campaigns based on shared IOCs.
+
+    Uses the existing find_campaigns() logic to properly group emails.
+    """
+    from .graph.campaigns import find_campaigns
+
+    # Delete existing campaign associations and campaigns
+    session.query(Email).update({Email.campaign_id: None})
+    session.query(Campaign).delete()
+    session.commit()
+
+    # Find new campaigns
+    campaigns = find_campaigns(session_override=session)
+
+    # Persist campaigns and update email associations
+    for campaign in campaigns:
+        session.add(campaign)
+        session.flush()
+
+        # Update summary with email IDs and assign emails to campaign
+        email_ids = campaign.summary.get('email_ids', []) if isinstance(campaign.summary, dict) else []
+        for node in email_ids:
+            if isinstance(node, dict) and 'email_id' in node:
+                email_id = node['email_id']
+            else:
+                email_id = node  # It might be a direct ID
+            email = session.query(Email).filter(Email.id == email_id).first()
+            if email:
+                email.campaign_id = campaign.id
+
+        session.commit()

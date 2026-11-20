@@ -33,6 +33,7 @@ export interface EmailDetail {
   signals: Signal[];
   auth_results?: AuthResults | null;
   hops?: Hop[];
+  campaign_id?: number;
 }
 
 // Helper type to extract severity from reason string like "text [Severity.high]"
@@ -95,7 +96,7 @@ export interface IOC {
 }
 
 export interface Campaign {
-  id: string;
+  id: number | string;
   name: string;
   created_at: string;
   summary?: Record<string, unknown>;
@@ -129,7 +130,7 @@ export interface Stats {
   total_emails: number;
   verdict_counts: Record<string, number>;
   top_countries?: Array<{country: string; count: number}>;
-  top_asns?: Array<{asn: string; org: string; count: number}>;
+  top_asns?: Array<{asn: string; org?: string; asn_org?: string; count: number}>;
   timeline?: Array<{date: string; count: number}>;
 }
 

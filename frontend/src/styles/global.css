@@ -565,3 +565,221 @@ tbody tr:hover {
   font-size: 14px;
   color: var(--text-secondary);
 }
+
+/* Dropdown styles */
+.sample-selector {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 16px;
+}
+
+.sample-selector label {
+  color: var(--text-muted);
+}
+
+.sample-selector select {
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-secondary);
+  color: var(--text-primary);
+  min-width: 200px;
+}
+
+.sample-selector button {
+  padding: 6px 16px;
+  border-radius: 6px;
+  border: none;
+  background-color: var(--accent-blue);
+  color: white;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.sample-selector button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Charts */
+.chart-container {
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 16px;
+  margin-bottom: 24px;
+}
+
+.chart-placeholder {
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 40px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+/* Donut/Donut Legend */
+.donut-chart {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 32px;
+}
+
+.donut-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.donut-legend .legend-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.donut-legend .dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.donut-legend .dot.legit { background-color: var(--accent-green); }
+.donut-legend .dot.suspicious { background-color: var(--accent-yellow); }
+.donut-legend .dot.high-risk { background-color: var(--accent-red); }
+
+/* Campaigns page */
+.campaigns-page {
+  padding: 24px;
+}
+
+.campaigns-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.campaign-card {
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 16px;
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.campaign-card:hover {
+  background-color: var(--bg-tertiary);
+}
+
+.campaign-card h3 {
+  font-size: 14px;
+  font-weight: 500;
+  margin-bottom: 12px;
+  color: var(--text-primary);
+}
+
+.campaign-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.campaign-meta {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.stat-value {
+  font-size: 32px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.stat-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Campaign detail view */
+.campaign-detail {
+  padding: 24px;
+}
+
+.campaign-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24px;
+}
+
+.campaign-header h2 {
+  font-size: 24px;
+  margin-bottom: 0;
+}
+
+.campaign-info {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+/* IOC Table */
+.iocs-table th, .iocs-table td {
+  font-size: 13px;
+}
+
+/* Graph placeholder */
+.graph-placeholder {
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 24px;
+  text-align: center;
+}
+
+/* Dots for charts */
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+}
+
+/* Country list for dashboard */
+.countries-list {
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.country-item {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.country-name {
+  color: var(--text-secondary);
+}
+
+.country-count {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.country-item:last-child {
+  border-bottom: none;
+}
