@@ -1,0 +1,26 @@
+From: newsletter@techdaily.com
+To: subscriber@example.com
+Subject: Daily Tech Brief - November 19, 2024
+Message-ID: <techdaily-20241119@example.com>
+Date: Mon, 19 Nov 2024 08:00:00 +0000
+Received: from mail.techdaily.com (mail.techdaily.com [192.0.2.10])
+    by mx.example.com (Postfix) with ESMTPS id ABCD1234
+    for <subscriber@example.com>; Mon, 19 Nov 2024 08:00:01 +0000
+Received: from localhost (localhost [127.0.0.1])
+    by mail.techdaily.com (Postfix) with ESMTPSA id ABCD1233
+    for <subscriber@example.com>; Mon, 19 Nov 2024 07:59:55 +0000
+Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=techdaily.com; dkim=pass (signature was verified)
+
+Dear Subscriber,
+
+Here's today's tech brief:
+
+1. AI Developments: New breakthroughs in machine learning models
+2. Cybersecurity: Latest threats and protection tips
+3. Productivity: New tools for remote work
+
+Best regards,
+Tech Daily Team
+
+--
+Visit our website: https://techdaily.com/newsletter

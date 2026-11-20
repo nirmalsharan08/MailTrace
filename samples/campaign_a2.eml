@@ -1,0 +1,17 @@
+From: "Support" <support@service-update.net>
+To: user2@example.com
+Subject: Security Notification - Action Required
+Message-ID: <campaign-a1-msg2@service-update.net>
+Date: Mon, 19 Nov 2024 06:15:00 +0000
+Received: from mail.service-update.net (mail.service-update.net [198.51.100.1])
+    by mx.example.com (Postfix) with ESMTP
+    for <user2@example.com>; Mon, 19 Nov 2024 06:15:05 +0000
+Reply-To: noreply@service-update.net
+
+We've detected unauthorized access attempts on your account.
+
+Verify your account: https://service-update.net/verify-account
+
+This notification was sent to user2@example.com for security purposes.
+
+Service Update Team

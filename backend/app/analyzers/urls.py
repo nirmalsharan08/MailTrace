@@ -270,6 +270,11 @@ class URLResult(AnalyzerResult):
     attachment_flags: list[str] = []
 
 
+def analyze_urls(email) -> URLResult:
+    """Analyze URLs and attachments from a parsed email (alias for backward compatibility)."""
+    return analyze_urls_attachments(email)
+
+
 def analyze_urls_attachments(email) -> URLResult:
     """Analyze URLs and attachments from a parsed email."""
     res = URLResult()

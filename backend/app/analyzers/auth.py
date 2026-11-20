@@ -314,8 +314,14 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
     res.details["dmarc"] = dmarc_details
 
     # DMARC pass requires SPF pass OR DKIM pass WITH alignment
-    spf_aligned = domains_align(res.spf_domain, from_domain, dmarc_details.get("aspf", "relaxed"))
-    dkim_aligned = domains_align(res.dkim_domain, from_domain, dmarc_details.get("adkim", "relaxed"))
+    # In offline mode, alignment is unknown - skip alignment signals
+    is_offline = _is_offline_mode()
+
+    spf_aligned = False
+    dkim_aligned = False
+    if not is_offline:
+        spf_aligned = domains_align(res.spf_domain, from_domain, dmarc_details.get("aspf", "relaxed"))
+        dkim_aligned = domains_align(res.dkim_domain, from_domain, dmarc_details.get("adkim", "relaxed"))
 
     res.spf_aligned = spf_aligned
     res.dkim_aligned = dkim_aligned
@@ -348,14 +354,8 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
             evidence=f"SPF softfail for {res.spf_domain} (IP: {sender_ip})",
             category="auth",
         )
-    elif res.spf == "none":
-        res.add_signal(
-            name="spf_none",
-            severity=Severity.low,
-            weight=0.3,
-            evidence=f"No SPF record for {res.spf_domain}",
-            category="auth",
-        )
+    # Note: "none" means no SPF record or offline mode - don't add signal in offline mode
+    # as we can't verify; in online mode, "none" is a legitimate result
     elif res.spf == "pass":
         res.add_signal(
             name="spf_pass",
@@ -373,14 +373,8 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
             evidence=f"DKIM verification failed (d={res.dkim_domain}, s={res.dkim_selector})",
             category="auth",
         )
-    elif res.dkim == "none":
-        res.add_signal(
-            name="dkim_none",
-            severity=Severity.low,
-            weight=0.3,
-            evidence="No valid DKIM signature found",
-            category="auth",
-        )
+    # Note: "none" means no DKIM signature or offline mode - don't add signal in offline mode
+    # as we can't verify; in online mode, "none" is a legitimate result
     elif res.dkim == "pass":
         res.add_signal(
             name="dkim_pass",
@@ -390,22 +384,24 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
             category="auth",
         )
 
-    if not res.spf_aligned:
-        res.add_signal(
-            name="spf_misaligned",
-            severity=Severity.med,
-            weight=0.6,
-            evidence=f"SPF domain ({res.spf_domain}) not aligned with From domain ({from_domain})",
-            category="alignment",
-        )
-    if not res.dkim_aligned:
-        res.add_signal(
-            name="dkim_misaligned",
-            severity=Severity.med,
-            weight=0.6,
-            evidence=f"DKIM domain ({res.dkim_domain}) not aligned with From domain ({from_domain})",
-            category="alignment",
-        )
+    # Only add alignment signals when we can verify
+    if not is_offline:
+        if not res.spf_aligned:
+            res.add_signal(
+                name="spf_misaligned",
+                severity=Severity.med,
+                weight=0.6,
+                evidence=f"SPF domain ({res.spf_domain}) not aligned with From domain ({from_domain})",
+                category="alignment",
+            )
+        if not res.dkim_aligned:
+            res.add_signal(
+                name="dkim_misaligned",
+                severity=Severity.med,
+                weight=0.6,
+                evidence=f"DKIM domain ({res.dkim_domain}) not aligned with From domain ({from_domain})",
+                category="alignment",
+            )
 
     if res.dmarc == "fail":
         res.add_signal(
@@ -415,7 +411,8 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
             evidence=f"DMARC fail (policy={res.dmarc_policy}, SPF aligned={spf_aligned}, DKIM aligned={dkim_aligned})",
             category="auth",
         )
-    elif res.dmarc == "none":
+    # In offline mode, "none" is expected - don't penalize for unknown DMARC policy
+    elif res.dmarc == "none" and not is_offline:
         res.add_signal(
             name="dmarc_none",
             severity=Severity.low,

@@ -1,0 +1,26 @@
+From: alice.johnson@ourcompany.com
+To: bob.smith@ourcompany.com
+Subject: Q4 Budget Review Meeting
+Message-ID: <meeting-20241115@ourcompany.com>
+Date: Fri, 15 Nov 2024 14:30:00 +0000
+Received: from mail.ourcompany.com (mail.ourcompany.com [192.0.2.20])
+    by mx.example.com (Postfix) with ESMTPS id EFGH5678
+    for <bob.smith@ourcompany.com>; Fri, 15 Nov 2024 14:30:01 +0000
+Received: from localhost (localhost [127.0.0.1])
+    by mail.ourcompany.com (Postfix, ESMTPSA) id ABC123
+    for <bob.smith@ourcompany.com>; Fri, 15 Nov 2024 14:29:55 +0000
+Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=ourcompany.com; dkim=pass (signature was verified)
+
+Hi Bob,
+
+Please review the Q4 budget draft before our meeting on Tuesday at 10 AM.
+
+You can find the document in the shared drive under /finance/Q4-budget-draft.xlsx.
+
+Thanks,
+Alice
+
+---
+Alice Johnson
+Finance Department
+Our Company Inc.

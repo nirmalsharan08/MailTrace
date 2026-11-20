@@ -1,0 +1,33 @@
+From: "HDFC Secure Banking" <security@hdfc-secure-login.com>
+To: victim@customer.com
+Subject: URGENT: Verify Your HDFC Account Immediately!
+Message-ID: <phish-hdfc-2024@fake.com>
+Date: Mon, 19 Nov 2024 10:15:00 +0000
+Received: from mail.hdfc-secure-login.com (mail.hdfc-secure-login.com [198.51.100.50])
+    by mx.example.com (Postfix) with ESMTP
+    for <victim@customer.com>; Mon, 19 Nov 2024 10:15:05 +0000
+X-Mailer: PHPMailer/5.2.27
+
+Dear Valued Customer,
+
+We have detected unusual activity on your HDFC Bank account.
+
+Your account will be suspended within 24 hours if we don't receive verification.
+
+Please verify your account details immediately by clicking the link below:
+
+https://hdfc-secure-login.com/account-verify/login
+
+This is a limited time offer and you must act within 24 hours.
+
+Thank you for choosing HDFC Bank.
+
+Note: This email may contain confidential information. If you received this email by mistake, please notify us immediately.
+
+Sincerely,
+HDFC Bank Security Team
+
+P.S. Keep this email confidential and do not share with anyone.
+
+---
+DISCLAIMER: This email may contain privileged information. Unauthorized use is prohibited.

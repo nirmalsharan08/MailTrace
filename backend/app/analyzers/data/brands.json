@@ -1,0 +1,14 @@
+{
+  "brands": [
+    "google", "microsoft", "amazon", "paypal", "apple",
+    "bankofamerica", "chase", "citi", "wellsfargo",
+    "hdfc", "icici", "sbi", "axis",
+    "infosec", "taxindia", "indiapost",
+    "facebook", "meta", "twitter", "netflix",
+    "spotify", "salesforce", "adobe", "intel",
+    "ibm", "oracle", "vmware", " Dell",
+    "hp", "lenovo", "asus", "msi",
+    "nytimes", "wsj", "reuters", "bloomberg",
+    "jpmorgan", "goldmansachs", "morganstanley", "bofa"
+  ]
+}

@@ -1,0 +1,17 @@
+From: "Support" <support@service-update.net>
+To: user1@example.com
+Subject: Account Security Update Required
+Message-ID: <campaign-a1-msg1@service-update.net>
+Date: Mon, 19 Nov 2024 06:00:00 +0000
+Received: from mail.service-update.net (mail.service-update.net [198.51.100.1])
+    by mx.example.com (Postfix) with ESMTP
+    for <user1@example.com>; Mon, 19 Nov 2024 06:00:05 +0000
+Reply-To: noreply@service-update.net
+
+Your account requires an immediate security update.
+
+Please click: https://service-update.net/verify-account
+
+This message was sent to user1@example.com.
+
+Service Update Team
