@@ -1,8 +1,9 @@
 export function ErrorPage() {
   return (
-    <div className="app-shell">
-      <header className="app-header"><h1>MailTrace</h1></header>
-      <main className="app-main"><h2>Not found</h2></main>
+    <div className="page error-page">
+      <h2>404 - Page Not Found</h2>
+      <p>The page you're looking for doesn't exist.</p>
+      <a href="#/" className="btn">Go Home</a>
     </div>
   );
 }
