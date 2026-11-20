@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import get_settings
-from .routers import analyze_router, cases_router, reports_router, campaigns_router
+from .routers import analyze_router, cases_router, reports_router, campaigns_router, samples_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("mailtrace")
@@ -43,6 +43,7 @@ app.include_router(analyze_router)
 app.include_router(cases_router)
 app.include_router(reports_router)
 app.include_router(campaigns_router)
+app.include_router(samples_router)
 
 
 def main() -> None:
