@@ -54,42 +54,46 @@ def write_audit_entry(
     Returns the entry hash.
     """
     prev_entry = None
+    prev_hash = "0" * 64
     try:
         with SessionLocal() as session:
             prev_entry = session.query(AuditLog).order_by(AuditLog.id.desc()).first()
+            prev_hash = prev_entry.entry_hash if prev_entry else "0" * 64
     except Exception:
         pass
 
-    prev_hash = prev_entry.entry_hash if prev_entry else "0" * 64
-    ts_utc = datetime.now(timezone.utc)
-    # Use timezone-naive ISO format for consistent hashing across SQLite roundtrip
-    ts = ts_utc.replace(tzinfo=None).isoformat()
+    # Get current timestamp as datetime (timezone-naive for SQLite compatibility)
+    ts_dt = datetime.utcnow()
 
-    # Compute hash of entry
-    hash_input = f"{prev_hash}{ts}{actor}{action}{email_id}"
-    if details:
-        hash_input += json.dumps(details, sort_keys=True)
-
-    entry_hash = hashlib.sha256(hash_input.encode()).hexdigest()
-
+    # Create entry first
     try:
         with SessionLocal() as session:
-            ts_dt = datetime.fromisoformat(ts) if isinstance(ts, str) else ts
             entry = AuditLog(
                 ts=ts_dt,
                 actor=actor,
                 action=action,
                 email_id=email_id,
                 prev_hash=prev_hash,
-                entry_hash=entry_hash,
             )
             session.add(entry)
             session.commit()
+
+            # Now compute hash using the actual stored timestamp (after SQLite roundtrip)
+            # SQLite stores datetime without timezone, convert to ISO string format
+            ts_str = ts_dt.isoformat()
+            hash_input = f"{prev_hash}{ts_str}{actor}{action}{email_id}"
+
+            entry_hash = hashlib.sha256(hash_input.encode()).hexdigest()
+
+            # Update the entry with the computed hash
+            entry.entry_hash = entry_hash
+            session.commit()
+
             logger.info(f"Audit entry written: {action} for {email_id[:8]}...")
+            return entry_hash
     except Exception as e:
         logger.error(f"Failed to write audit entry: {e}")
-
-    return entry_hash
+        return ""
 
 
 def verify_audit_chain(db_session=None) -> dict[str, Any]:
