@@ -13,6 +13,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..models import Email, Hop, AuthResult, AuditLog
 from ..forensics import get_audit_entries, mask_email_address, verify_audit_chain
+from ..graph.builder import build_global_graph
 
 router = APIRouter(prefix="/api", tags=["cases"])
 
@@ -309,3 +310,14 @@ async def verify_audit():
     """
     result = verify_audit_chain()
     return result
+
+
+@router.get("/audit", response_model=list[dict[str, Any]])
+async def list_audit_entries(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
+    """
+    Get audit log entries.
+
+    Returns list of hash-chained audit entries.
+    """
+    entries = get_audit_entries(skip=skip, limit=limit)
+    return entries

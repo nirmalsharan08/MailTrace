@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import Campaign, Email, IOC, EmailIOC
+from ..graph.builder import build_global_graph
 
 router = APIRouter(prefix="/api", tags=["campaigns"])
 
@@ -140,6 +141,6 @@ async def get_full_graph(campaign: int | None = Query(None, description="Filter 
     Returns Cytoscape.js JSON format with optional campaign filter.
     """
     # Build global graph from database records
-    from ..routers.cytoscape_json import build_global_graph
+    from ..graph.builder import build_global_graph
 
     return build_global_graph(db, campaign_filter=campaign)

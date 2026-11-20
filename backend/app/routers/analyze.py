@@ -197,8 +197,8 @@ async def analyze_email(
 
         # Build graph
         try:
-            from .cytoscape_json import build_cytoscape_json
-            response["graph"] = build_cytoscape_json(result)
+            from ..graph.builder import build_global_graph
+            response["graph"] = build_global_graph(db_session=db, campaign_filter=None)
             response["campaign_id"] = getattr(result, "campaign_id", None)
         except Exception as e:
             response["graph_error"] = str(e)

@@ -223,3 +223,73 @@ def to_cytoscape_json(graph: nx.DiGraph, campaign_filter: str = None) -> dict[st
         elements["edges"].append(edge_data)
 
     return elements
+
+
+def build_global_graph(db_session, campaign_filter: int | None = None) -> dict[str, list]:
+    """
+    Build Cytoscape JSON for all emails in the database.
+
+    Per CLAUDE.md section 7:
+    - Nodes = email, sender address, domain, IP, ASN, URL, attachment hash, Reply-To
+    - Edges = sent_from, replies_to, originates_from_ip, in_asn, links_to, resolves_to, has_attachment
+
+    Returns Cytoscape.js JSON format with optional campaign filter.
+    """
+    from ..models import Email, Hop, IOC, EmailIOC
+
+    nodes = []
+    edges = []
+
+    # Get all emails (optionally filtered by campaign)
+    query = db_session.query(Email)
+    if campaign_filter:
+        query = query.filter(Email.campaign_id == campaign_filter)
+
+    emails = query.order_by(Email.received_at).all()
+
+    for email in emails:
+        email_sha = email.sha256[:8]
+        node_id = f"email:{email_sha}"
+
+        nodes.append({
+            "data": {
+                "id": node_id,
+                "label": email.subject[:30] + "..." if email.subject and len(email.subject) > 30 else (email.subject or "No Subject"),
+                "type": "email",
+                "risk": email.risk_score or 0,
+                "verdict": email.verdict or "unknown",
+            }
+        })
+
+    # Get all IOCs and their relationships
+    iocs = db_session.query(IOC).all()
+
+    for ioc in iocs:
+        ioc_id = f"{ioc.type}:{ioc.value}"
+
+        nodes.append({
+            "data": {
+                "id": ioc_id,
+                "label": str(ioc.value)[:40] + "..." if len(str(ioc.value)) > 40 else str(ioc.value),
+                "type": ioc.type,
+                "risk": "indicator",
+            }
+        })
+
+    # Get email-IOC relationships
+    email_iocs = db_session.query(EmailIOC).all()
+
+    for ei in email_iocs:
+        email = db_session.query(Email).filter(Email.id == ei.email_id).first()
+        if email:
+            ioc = db_session.query(IOC).filter(IOC.id == ei.ioc_id).first()
+            if ioc:
+                edges.append({
+                    "data": {
+                        "source": f"email:{email.sha256[:8]}",
+                        "target": f"{ioc.type}:{ioc.value}",
+                        "relation": ei.role,
+                    }
+                })
+
+    return {"nodes": nodes, "edges": edges}
