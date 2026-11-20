@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import get_settings
+from .routers import analyze_router, cases_router, reports_router, campaigns_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("mailtrace")
@@ -27,7 +28,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
+# Health endpoint
 @app.get("/api/health")
 async def health() -> dict:
     return {
@@ -36,6 +37,12 @@ async def health() -> dict:
         "version": settings.app_version,
         "offline_mode": settings.offline_mode,
     }
+
+# API routers
+app.include_router(analyze_router)
+app.include_router(cases_router)
+app.include_router(reports_router)
+app.include_router(campaigns_router)
 
 
 def main() -> None:
