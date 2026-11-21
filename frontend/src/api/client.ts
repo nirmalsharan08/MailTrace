@@ -144,8 +144,15 @@ export async function getEmailReportPdf(id: string): Promise<Blob> {
 }
 
 // Graph endpoints
-export async function getGraph(params?: { campaign?: string }): Promise<GraphResponse> {
-  const { data } = await api.get<GraphResponse>("/graph", { params });
+export async function getGraph(params?: { campaign?: string | number }): Promise<GraphResponse> {
+  // Convert campaign to number if it's a string
+  const processedParams: Record<string, string | number> = {};
+  if (params?.campaign) {
+    processedParams.campaign = typeof params.campaign === 'string'
+      ? parseInt(params.campaign, 10)
+      : params.campaign;
+  }
+  const { data } = await api.get<GraphResponse>("/graph", { params: processedParams });
   return data;
 }
 

@@ -124,6 +124,8 @@ export interface GraphResponse {
     nodes: GraphNode[];
     edges: GraphEdge[];
   };
+  nodes?: GraphNode[];  // Alternative format for backwards compatibility
+  edges?: GraphEdge[];  // Alternative format for backwards compatibility
 }
 
 export interface Stats {
