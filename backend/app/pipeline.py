@@ -19,7 +19,7 @@ from .analyzers.urls import analyze_urls_attachments
 from .config import get_settings
 from .db import SessionLocal
 from .graph.builder import build_ioc_graph
-from .models import IOC, AuditLog, Campaign, Email, EmailIOC
+from .models import IOC, AuditLog, Campaign, Email, EmailIOC, Hop
 from .schemas import ParsedEmail
 
 logger = logging.getLogger(__name__)
@@ -306,6 +306,12 @@ def run_pipeline(raw_email: bytes, filename: str = "email.eml") -> PipelineResul
                 session.add(email)
                 session.flush()  # Get the ID
 
+                # Persist hops
+                _persist_hops(session, email.id, result.origin_hops)
+
+                # Persist auth result
+                _persist_auth_result(session, email.id, result.auth_result)
+
                 # Persist IOCs for this email
                 _persist_iocs(
                     session, email.id, result.parsed,
@@ -339,6 +345,13 @@ def run_pipeline(raw_email: bytes, filename: str = "email.eml") -> PipelineResul
                 email.risk_score = result.verdict_result.score
                 email.confidence = result.verdict_result.confidence
                 email.summary_json = result.verdict_result.to_dict()
+
+                # Update hops
+                _persist_hops(session, email.id, result.origin_hops)
+
+                # Update auth result
+                _persist_auth_result(session, email.id, result.auth_result)
+
                 # Check if it already has a campaign, if not try to find one
                 if not email.campaign_id:
                     from .graph.campaigns import _find_existing_campaign_by_shared_ioc
@@ -578,6 +591,74 @@ def _propagate_campaign_association(session, email: Email, campaign_id: int) -> 
         session.query(CampaignModel).filter(CampaignModel.id == other_campaign_id).delete()
 
     session.commit()
+
+
+def _persist_hops(session, email_id: int, hops: list[dict]) -> None:
+    """Persist hop records for an email."""
+    if not hops:
+        return
+
+    for i, hop in enumerate(hops):
+        hop_obj = Hop(
+            email_id=email_id,
+            index=i,
+            from_host=hop.get('from_host', ''),
+            from_ip=hop.get('from_ip', ''),
+            by_host=hop.get('by_host', ''),
+            timestamp=(
+                datetime.fromisoformat(hop['timestamp'])
+                if isinstance(hop.get('timestamp'), str)
+                else hop.get('timestamp')
+            ),
+            is_private=hop.get('is_private', False),
+            is_trusted=hop.get('is_trusted', False),
+            geo_json=hop.get('geo_json', {}),
+        )
+        session.add(hop_obj)
+
+
+def _persist_auth_result(session, email_id: int, auth_result) -> None:
+    """Persist authentication result for an email."""
+    if not auth_result:
+        return
+
+    from .models import AuthResult as AuthResultModel
+
+    # Check if existing auth result
+    existing = session.query(AuthResultModel).filter(AuthResultModel.email_id == email_id).first()
+
+    if existing:
+        existing.spf = auth_result.spf
+        existing.dkim = auth_result.dkim
+        existing.dmarc = auth_result.dmarc
+        existing.spf_aligned = auth_result.spf_aligned
+        existing.dkim_aligned = auth_result.dkim_aligned
+        existing.spf_domain = auth_result.spf_domain
+        existing.dkim_domain = auth_result.dkim_domain
+        existing.dkim_selector = auth_result.dkim_selector
+        existing.dmarc_policy = auth_result.dmarc_policy
+        existing.dmarc_subdomain_policy = auth_result.dmarc_subdomain_policy
+        existing.dmarc_pct = auth_result.dmarc_pct
+        existing.details_json = getattr(auth_result, 'details_json', None)
+        existing.flags = getattr(auth_result, 'flags', [])
+    else:
+        auth_obj = AuthResultModel(
+            email_id=email_id,
+            spf=auth_result.spf,
+            dkim=auth_result.dkim,
+            dmarc=auth_result.dmarc,
+            spf_aligned=auth_result.spf_aligned,
+            dkim_aligned=auth_result.dkim_aligned,
+            spf_domain=auth_result.spf_domain,
+            dkim_domain=auth_result.dkim_domain,
+            dkim_selector=auth_result.dkim_selector,
+            dmarc_policy=auth_result.dmarc_policy,
+            dmarc_subdomain_policy=auth_result.dmarc_subdomain_policy,
+            dmarc_pct=auth_result.dmarc_pct,
+            details_json=getattr(auth_result, 'details_json', None),
+            flags=getattr(auth_result, 'flags', []),
+        )
+        session.add(auth_obj)
 
 
 def recluster_emails_into_campaigns(session, batch_size: int = 100) -> None:

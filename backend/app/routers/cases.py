@@ -266,11 +266,18 @@ async def get_stats(db: Session = Depends(get_db)):
     # Total count
     stats["total_emails"] = db.query(func.count(Email.id)).scalar() or 0
 
-    # Verdict counts
+    # Verdict counts - handle both exact and compound verdicts (e.g., "high-risk (phishing)")
     verdicts = db.query(Email.verdict, func.count(Email.id)).group_by(Email.verdict).all()
     for verdict, count in verdicts:
+        # Check for exact match first
         if verdict in stats["verdict_counts"]:
             stats["verdict_counts"][verdict] = count
+        # Then check if verdict starts with a known category
+        else:
+            for category in stats["verdict_counts"]:
+                if verdict and verdict.startswith(category):
+                    stats["verdict_counts"][category] += count
+                    break
 
     # Top countries from hops
     countries = {}

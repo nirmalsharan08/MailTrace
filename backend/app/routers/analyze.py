@@ -130,33 +130,31 @@ async def analyze_email(
         # Run the full pipeline
         result = run_pipeline(raw_bytes)
 
-        # Build response
+        # Build response from pipeline results
         response = {
             "sha256": result.sha256,
             "verdict": result.verdict_result.verdict if result.verdict_result else "unknown",
-            "score": result.verdict_result.score if result.verdict_result else 0,
-            "confidence": result.verdict_result.confidence if result.verdict_result else 0,
+            "score": result.verdict_result.score if result.verdict_result else 0.0,
+            "confidence": result.verdict_result.confidence if result.verdict_result else 0.0,
             "origin_assessment": (
-                    result.verdict_result.origin_assessment if result.verdict_result else "unknown"
-                ),
-                "origin_confidence": (
-                    result.verdict_result.origin_confidence if result.verdict_result else 0
-                ),
+                result.verdict_result.origin_assessment if result.verdict_result else "unknown"
+            ),
+            "origin_confidence": result.verdict_result.origin_confidence if result.verdict_result else 0.0,
             "reasons": result.verdict_result.reasons if result.verdict_result else [],
             "parsed": result.parsed.model_dump() if result.parsed else None,
             "trace_confidence": result.trace_confidence if hasattr(result, "trace_confidence") else 0.5,
             "errors": result.errors,
             "processing_time_ms": int((time.time() - start_time) * 1000),
-            "auth_result": {
+            "auth_result": result.auth_result if result.auth_result else {
                 "spf": "none", "dkim": "none", "dmarc": "none",
                 "spf_aligned": False, "dkim_aligned": False
             },
-            "origin_hops": [],
-            "ip_intel": [],
-            "domain_intel": [],
-            "url_results": [],
+            "origin_hops": result.origin_hops if result.origin_hops else [],
+            "ip_intel": result.ip_intel if result.ip_intel else [],
+            "domain_intel": result.domain_intel if result.domain_intel else [],
+            "url_results": result.url_results if result.url_results else [],
             "graph": None,
-            "campaign_id": None,
+            "campaign_id": result.campaign_id,
         }
 
         # Add auth result details

@@ -11,10 +11,10 @@ from ..models import AuditLog, Email
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/emails", tags=["reports"])
+router = APIRouter(prefix="/api", tags=["reports"])
 
 
-@router.get("/{email_id}/report.pdf", response_class=Response)
+@router.get("/emails/{email_id}/report.pdf", response_class=Response)
 async def get_email_report(
     email_id: str,
     db: Session = Depends(get_db),
@@ -24,10 +24,14 @@ async def get_email_report(
     Returns:
         PDF file download
     """
-    # Get email from database
-    email = db.query(Email).filter(Email.id == email_id).first()
+    # Query by ID or SHA-256 (same as cases.py)
+    if email_id.isdigit():
+        email = db.query(Email).filter(Email.id == int(email_id)).first()
+    else:
+        email = db.query(Email).filter(Email.sha256 == email_id).first()
+
     if not email:
-        raise HTTPException(status_code=404, detail="Email not found")
+        raise HTTPException(status_code=404, detail=f"Email not found: {email_id}")
 
     try:
         # Get email detail with analysis
