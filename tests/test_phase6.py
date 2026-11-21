@@ -1,20 +1,20 @@
 """Phase 6 tests: Scoring and pipeline integration."""
+from unittest.mock import MagicMock, patch
+
 import pytest
-from unittest.mock import patch, MagicMock
 
 from backend.app.analyzers.scoring import (
-    calculate_risk_score,
-    determine_verdict,
-    compute_verdict,
-    calculate_confidence,
-    determine_origin_assessment,
-    get_sub_label,
     VerdictResult,
+    calculate_confidence,
+    calculate_risk_score,
+    compute_verdict,
+    determine_origin_assessment,
+    determine_verdict,
+    get_sub_label,
 )
-from backend.app.schemas import Signal, Severity
-from backend.app.pipeline import run_pipeline, compute_sha256, PipelineResult
 from backend.app.config import get_settings
-
+from backend.app.pipeline import PipelineResult, compute_sha256, run_pipeline
+from backend.app.schemas import Severity, Signal
 
 # ---------------------------------------------------------------------------
 # Scoring function tests
@@ -254,7 +254,7 @@ def test_run_pipeline_uses_evidence_dir():
 
     # Check evidence file was created
     from backend.app.config import DATA_DIR
-    evidence_path = Path(DATA_DIR) / "evidence" / f"{sha256}.eml"
+    (Path(DATA_DIR) / "evidence" / f"{sha256}.eml")
 
     # Note: In test mode this might not persist, but we can check the result
     assert result.sha256 == sha256

@@ -1,23 +1,23 @@
 """Forensic PDF report generation for MailTrace."""
 
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import LETTER
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.units import inch
-from reportlab.platypus import (
-    SimpleDocTemplate,
-    Paragraph,
-    Spacer,
-    Table,
-    TableStyle,
-    PageBreak,
-)
-from reportlab.lib.enums import TA_LEFT, TA_CENTER
-from reportlab.graphics.shapes import Drawing, Circle
 import io
 import logging
 from datetime import datetime
-from typing import Optional, Any
+from typing import Optional
+
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.pagesizes import LETTER
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import inch
+from reportlab.platypus import (
+    PageBreak,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -428,7 +428,8 @@ class ReportGenerator:
             story.append(Spacer(1, 0.25 * inch))
             story.append(Paragraph("Header Anomaly Flags:", self.styles["Header2"]))
             for s in header_signals:
-                story.append(Paragraph(f"• {s.get('name')}: {s.get('evidence')}", ParagraphStyle("Sig", parent=self.styles["Normal"], fontSize=7)))
+                sig_style = ParagraphStyle("Sig", parent=self.styles["Normal"], fontSize=7)
+                story.append(Paragraph(f"• {s.get('name')}: {s.get('evidence')}", sig_style))
 
         return story
 
@@ -558,9 +559,14 @@ class ReportGenerator:
         lookalikes = [d for d in domain_intel if d.get("is_lookalike")]
         if lookalikes:
             story.append(Spacer(1, 0.25 * inch))
-            story.append(Paragraph("⚠ Lookalike Domains Detected:", ParagraphStyle("Title", parent=self.styles["Normal"], textColor=colors.HexColor("#ef4444"))))
+            warning_style = ParagraphStyle(
+                "Title", parent=self.styles["Normal"], textColor=colors.HexColor("#ef4444")
+            )
+            story.append(Paragraph("⚠ Lookalike Domains Detected:", warning_style))
+            lk_style = ParagraphStyle("LK", parent=self.styles["Normal"], fontSize=8)
             for d in lookalikes:
-                story.append(Paragraph(f"• {d.get('domain')} - Match: {d.get('lookalike_match', 'unknown')}", ParagraphStyle("LK", parent=self.styles["Normal"], fontSize=8)))
+                match = d.get("lookalike_match", "unknown")
+                story.append(Paragraph(f"• {d.get('domain')} - Match: {match}", lk_style))
 
         return story
 
@@ -622,25 +628,29 @@ class ReportGenerator:
 
             if probs:
                 story.append(Spacer(1, 0.1 * inch))
-                story.append(Paragraph("Probabilities:", ParagraphStyle("Sub", parent=self.styles["Normal"], fontSize=9, spaceBefore=4)))
+                sub_style = ParagraphStyle("Sub", parent=self.styles["Normal"], fontSize=9, spaceBefore=4)
+                story.append(Paragraph("Probabilities:", sub_style))
+                sub_item_style = ParagraphStyle("SubItem", parent=self.styles["Normal"], fontSize=8)
                 for lbl, prob in probs.items():
-                    story.append(Paragraph(f"  {lbl}: {prob:.1%}", ParagraphStyle("SubItem", parent=self.styles["Normal"], fontSize=8)))
+                    story.append(Paragraph(f"  {lbl}: {prob:.1%}", sub_item_style))
 
             # BEC patterns
             bec_patterns = analysis_response.get("bec_patterns", [])
             if bec_patterns:
                 story.append(Spacer(1, 0.25 * inch))
                 story.append(Paragraph("BEC/Social Engineering Patterns Detected:", self.styles["Header2"]))
+                bec_style = ParagraphStyle("BEC", parent=self.styles["Normal"], fontSize=8)
                 for p in bec_patterns[:10]:
-                    story.append(Paragraph(f"• {p}", ParagraphStyle("BEC", parent=self.styles["Normal"], fontSize=8)))
+                    story.append(Paragraph(f"• {p}", bec_style))
 
             # Top terms
             top_terms = ml.get("top_terms", [])
             if top_terms:
                 story.append(Spacer(1, 0.25 * inch))
                 story.append(Paragraph("Top Contributing Terms:", self.styles["Header2"]))
+                term_style = ParagraphStyle("Term", parent=self.styles["Normal"], fontSize=8)
                 for term in top_terms[:5]:
-                    story.append(Paragraph(f"• {term}", ParagraphStyle("Term", parent=self.styles["Normal"], fontSize=8)))
+                    story.append(Paragraph(f"• {term}", term_style))
 
         else:
             story.append(Paragraph("No ML content analysis available.", self.styles["Normal"]))
@@ -655,7 +665,9 @@ class ReportGenerator:
 
         campaign_id = email_detail.get("campaign_id") or analysis_response.get("campaign_id")
         if campaign_id:
-            story.append(Paragraph(f"This email is linked to Campaign: <b>{campaign_id}</b>", self.styles["Normal"]))
+            story.append(Paragraph(
+                f"This email is linked to Campaign: <b>{campaign_id}</b>", self.styles["Normal"]
+            ))
         else:
             story.append(Paragraph("No campaign linkage found.", self.styles["Normal"]))
 
@@ -683,7 +695,8 @@ class ReportGenerator:
             story.append(Paragraph("No audit log entries recorded.", self.styles["Normal"]))
 
         story.append(Spacer(1, 0.25 * inch))
-        story.append(Paragraph(f"Evidence File SHA-256: {sha256}", ParagraphStyle("Hash", parent=self.styles["ReportCode"], fontSize=8)))
+        hash_style = ParagraphStyle("Hash", parent=self.styles["ReportCode"], fontSize=8)
+        story.append(Paragraph(f"Evidence File SHA-256: {sha256}", hash_style))
 
         return story
 
@@ -693,16 +706,23 @@ class ReportGenerator:
 
         story.append(Paragraph("Methodology & Limitations", self.styles["Header1"]))
 
+        lim_style = ParagraphStyle("Lim", parent=self.styles["Normal"], fontSize=9)
+
         limitations = [
-            "<b>Probabilistic Attribution:</b> IP geolocation and attribution are probabilistic indicators based on available data sources. The location reflects the infrastructure, not necessarily the actor.",
-            "<b>Offline Mode:</b> Some analyses may use cached or simulated data when network access is unavailable.",
-            "<b>Confidence Levels:</b> Risk scores and verdicts are based on confidence-weighted signals. Corroboration with additional evidence is recommended.",
-            "<b>Privacy:</b> PII may be masked in reports. Raw evidence files are preserved for forensic use.",
+            "<b>Probabilistic Attribution:</b> IP geolocation and attribution are "
+            "probabilistic indicators based on available data sources. The location "
+            "reflects the infrastructure, not necessarily the actor.",
+            "<b>Offline Mode:</b> Some analyses may use cached or simulated data "
+            "when network access is unavailable.",
+            "<b>Confidence Levels:</b> Risk scores and verdicts are based on "
+            "confidence-weighted signals. Corroboration with additional evidence is recommended.",
+            "<b>Privacy:</b> PII may be masked in reports. Raw evidence files are "
+            "preserved for forensic use.",
             f"<b>{DISCLAIMER}</b>",
         ]
 
         for lim in limitations:
-            story.append(Paragraph(lim, ParagraphStyle("Lim", parent=self.styles["Normal"], fontSize=9)))
+            story.append(Paragraph(lim, lim_style))
 
         return story
 

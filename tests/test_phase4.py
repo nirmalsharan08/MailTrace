@@ -1,21 +1,19 @@
 """Phase 4 tests: Domain intelligence + URLs/attachments."""
+
 import pytest
-from unittest.mock import patch, MagicMock
 
 from backend.app.analyzers.domainintel import (
-    detect_lookalikes,
-    normalize_homoglyphs,
-    levenshtein_distance,
     detect_brand_in_subdomain,
     detect_combosquatting,
-    analyze_domain,
+    detect_lookalikes,
+    levenshtein_distance,
+    normalize_homoglyphs,
 )
 from backend.app.analyzers.urls import (
     URLObj,
-    extract_links,
     analyze_attachment,
+    extract_links,
 )
-
 
 # ---------------------------------------------------------------------------
 # Lookalike detection tests
@@ -187,7 +185,7 @@ def test_extract_links_html():
     assert len(links) >= 2  # At least the <a> tags
 
     # Check shortener detection
-    shortener_link = next((l for l in links if "shortener" in l["flags"]), None)
+    shortener_link = next((lnk for lnk in links if "shortener" in lnk["flags"]), None)
     assert shortener_link is not None
 
 
@@ -223,7 +221,6 @@ def test_double_extension():
 
 def test_mime_mismatch():
     """Test MIME/extension mismatch detection."""
-    import io
     # PDF file claiming to be text
     result = analyze_attachment("document.pdf", "text/plain", b"%PDF-1.4")
     assert any("mime_mismatch" in f for f in result["flags"])

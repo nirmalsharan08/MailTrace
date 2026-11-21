@@ -1,10 +1,7 @@
 """IP Intelligence analyzer: geo, ASN, Tor, hosting/cloud detection per CLAUDE.md 6.4."""
 from __future__ import annotations
 
-import json
-import os
 import socket
-import subprocess
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -12,7 +9,6 @@ from typing import Any
 import requests
 
 from ..config import get_settings, load_json
-
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -45,7 +41,9 @@ IP_API_URL = "http://ip-api.com/json/"
 def _get_tor_list_path() -> Path:
     """Get Tor exit list path from settings."""
     settings = _get_settings()
-    return Path(settings.data_dir) / "tor_exit_list.txt" if hasattr(settings, 'data_dir') else Path("data/tor_exit_list.txt")
+    if hasattr(settings, 'data_dir') and settings.data_dir:
+        return Path(settings.data_dir) / "tor_exit_list.txt"
+    return Path("data/tor_exit_list.txt")
 
 # Hosting/cloud ASN keywords
 HOSTING_ASN_KEYWORDS = {
@@ -115,10 +113,12 @@ def _init_geoip():
     if _geoip_city_db is not None or _geoip_asn_db is not None:
         return
     try:
-        import geoip2.database
+        import geoip2.database  # noqa: F401 - check for availability
         settings = _get_settings()
-        _geoip_city_db = Path(settings.geolite2_city_path) if hasattr(settings, 'geolite2_city_path') and settings.geolite2_city_path else None
-        _geoip_asn_db = Path(settings.geolite2_asn_path) if hasattr(settings, 'geolite2_asn_path') and settings.geolite2_asn_path else None
+        city_path = getattr(settings, 'geolite2_city_path', None)
+        asn_path = getattr(settings, 'geolite2_asn_path', None)
+        _geoip_city_db = Path(city_path) if city_path else None
+        _geoip_asn_db = Path(asn_path) if asn_path else None
     except ImportError:
         _geoip_city_db = None
         _geoip_asn_db = None
@@ -185,7 +185,10 @@ def geoip_lookup_online(ip: str) -> dict[str, Any] | None:
         return None
 
     try:
-        resp = requests.get(f"{IP_API_URL}{ip}", timeout=5, params={"fields": "status,country,countryCode,region,regionName,city,lat,lon,timezone,isp,org,as,asname,proxy,hosting,query"})
+        fields = (
+            "status,country,countryCode,region,regionName,city,lat,lon,timezone,isp,org,as,asname,proxy,hosting,query"
+        )
+        resp = requests.get(f"{IP_API_URL}{ip}", timeout=5, params={"fields": fields})
         data = resp.json()
         if data.get("status") == "success":
             return {
@@ -423,6 +426,6 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         out = Path(sys.argv[1])
     else:
-        out = TOR_LIST_PATH
+        out = Path("data/tor_exit_list.txt")
     success = fetch_tor_exit_list(out)
     print(f"Tor list fetch {'success' if success else 'failed'}: {out}")

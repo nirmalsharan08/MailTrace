@@ -27,6 +27,7 @@ export function DashboardPage() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [recentEmails, setRecentEmails] = useState<EmailDetail[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     async function loadDashboard() {
@@ -39,6 +40,7 @@ export function DashboardPage() {
         setRecentEmails(emails);
       } catch (e) {
         console.error("Failed to load dashboard:", e);
+        setError("Failed to load dashboard data. Please try again.");
       } finally {
         setLoading(false);
       }
@@ -81,7 +83,19 @@ export function DashboardPage() {
     return (
       <div className="page dashboard-page">
         <h2>Dashboard</h2>
-        <div className="loading">Loading...</div>
+        <div className="loading">
+          <span className="spinner" style={{ marginRight: "8px" }} />
+          Loading statistics...
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="page dashboard-page">
+        <h2>Dashboard</h2>
+        <div className="error-alert">{error}</div>
       </div>
     );
   }

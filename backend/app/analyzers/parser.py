@@ -7,12 +7,12 @@ from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import parseaddr
+from pathlib import Path
 from typing import Any
 
 from bs4 import BeautifulSoup
 
 from ..schemas import ParsedEmail, ParsedHeader
-
 
 # ---------------------------------------------------------------------------
 # Header helpers
@@ -125,7 +125,7 @@ def extract_links(html: str) -> list[dict[str, Any]]:
     shortener_domains = {"bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd", "buff.ly", "adf.ly"}
     for m in URL_RE.finditer(text_content):
         url = m.group(0)
-        if not any(l["url"] == url for l in links):
+        if not any(link_item["url"] == url for link_item in links):
             flags = ["bare"]
             try:
                 host = urlparse(url).netloc.lower()
@@ -278,7 +278,6 @@ def parse_eml_bytes(raw: bytes) -> ParsedEmail:
 
 def parse_eml_file(path: str | Path) -> ParsedEmail:
     """Parse a .eml file from disk."""
-    from pathlib import Path
     p = Path(path)
     raw = p.read_bytes()
     return parse_eml_bytes(raw)
@@ -286,10 +285,6 @@ def parse_eml_file(path: str | Path) -> ParsedEmail:
 
 def store_evidence(raw: bytes, sha256: str) -> Path:
     """Store raw .eml bytes read-only under data/evidence/<sha256>.eml."""
-    from ..config import get_settings
-    settings = get_settings()
-    evidence_dir = settings.EVIDENCE_DIR if hasattr(settings, "EVIDENCE_DIR") else settings.ensure_dirs() or Path(settings.database_url).parent / "evidence"
-    # config.py has EVIDENCE_DIR at module level
     from ..config import EVIDENCE_DIR
     target = EVIDENCE_DIR / f"{sha256}.eml"
     target.write_bytes(raw)

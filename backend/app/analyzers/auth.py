@@ -6,15 +6,14 @@ import socket
 from functools import lru_cache
 from typing import Any
 
-import dns.resolver
 import dns.exception
+import dns.resolver
 import spf
 import tldextract
 from dkim import verify as dkim_verify
 
 from ..config import get_settings
 from ..schemas import AuthResult, ParsedEmail, Severity
-
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -55,7 +54,7 @@ def dns_txt_cached(domain: str) -> list[str]:
     try:
         answers = _resolver.resolve(domain, "TXT")
         return [rdata.to_text().strip('"') for rdata in answers]
-    except (dns.exception.DNSException, socket.timeout, Exception) as e:
+    except (dns.exception.DNSException, socket.timeout, Exception):
         return []
 
 
@@ -98,7 +97,7 @@ def parse_auth_results_header(header: str) -> dict[str, Any]:
 
     result: dict[str, Any] = {"methods": {}, "authserv_id": ""}
 
-    # Extract authserv-id - format is typically "authserv-id; method=result" or "host; method=result"
+    # Extract authserv-id: format is typically "authserv-id; method=result" or "host; method=result"
     # First try explicit authserv-id=, then fallback to first token before semicolon
     m = re.search(r'authserv-id\s*=\s*([^;]+)', header, re.IGNORECASE)
     if m:
@@ -320,8 +319,12 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
     spf_aligned = False
     dkim_aligned = False
     if not is_offline:
-        spf_aligned = domains_align(res.spf_domain, from_domain, dmarc_details.get("aspf", "relaxed"))
-        dkim_aligned = domains_align(res.dkim_domain, from_domain, dmarc_details.get("adkim", "relaxed"))
+        spf_aligned = domains_align(
+            res.spf_domain, from_domain, dmarc_details.get("aspf", "relaxed")
+        )
+        dkim_aligned = domains_align(
+            res.dkim_domain, from_domain, dmarc_details.get("adkim", "relaxed")
+        )
 
     res.spf_aligned = spf_aligned
     res.dkim_aligned = dkim_aligned
@@ -332,7 +335,11 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
 
     if (spf_pass and spf_aligned) or (dkim_pass and dkim_aligned):
         res.dmarc = "pass"
-    elif res.spf in ("fail", "softfail") and res.dkim in ("fail", "none") and dmarc_policy in ("reject", "quarantine"):
+    elif (
+        res.spf in ("fail", "softfail")
+        and res.dkim in ("fail", "none")
+        and dmarc_policy in ("reject", "quarantine")
+    ):
         res.dmarc = "fail"
     else:
         res.dmarc = "fail" if dmarc_policy in ("reject", "quarantine") else "none"
@@ -391,7 +398,7 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
                 name="spf_misaligned",
                 severity=Severity.med,
                 weight=0.6,
-                evidence=f"SPF domain ({res.spf_domain}) not aligned with From domain ({from_domain})",
+                evidence=f"SPF domain ({res.spf_domain}) not aligned with From ({from_domain})",
                 category="alignment",
             )
         if not res.dkim_aligned:
@@ -399,7 +406,7 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
                 name="dkim_misaligned",
                 severity=Severity.med,
                 weight=0.6,
-                evidence=f"DKIM domain ({res.dkim_domain}) not aligned with From domain ({from_domain})",
+                evidence=f"DKIM domain ({res.dkim_domain}) not aligned with From ({from_domain})",
                 category="alignment",
             )
 
@@ -408,7 +415,10 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
             name="dmarc_fail",
             severity=Severity.high,
             weight=1.0,
-            evidence=f"DMARC fail (policy={res.dmarc_policy}, SPF aligned={spf_aligned}, DKIM aligned={dkim_aligned})",
+            evidence=(
+                f"DMARC fail (policy={res.dmarc_policy}, "
+                f"SPF aligned={spf_aligned}, DKIM aligned={dkim_aligned})"
+            ),
             category="auth",
         )
     # In offline mode, "none" is expected - don't penalize for unknown DMARC policy

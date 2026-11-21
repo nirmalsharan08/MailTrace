@@ -1,7 +1,6 @@
 """Campaign correlation per CLAUDE.md section 7."""
 from __future__ import annotations
 
-import time
 from collections import defaultdict
 from datetime import datetime
 from typing import Any
@@ -9,7 +8,7 @@ from typing import Any
 import networkx as nx
 
 from ..db import Session
-from ..models import Email, Campaign, IOC, EmailIOC
+from ..models import IOC, Campaign, Email, EmailIOC
 
 
 def find_campaigns(
@@ -142,7 +141,7 @@ def find_campaigns(
             )
 
             # Determine campaign name based on common themes
-            campaign.name = _name_campaign(component_emails, ioc_graph)
+            campaign.name = _name_campaign(component_emails, ioc_graph, session)
 
             campaigns.append(campaign)
 
@@ -152,6 +151,7 @@ def find_campaigns(
 def _name_campaign(
     component_emails: list[dict],
     graph: nx.Graph,
+    session: Session,
 ) -> str:
     """
     Name campaigns automatically based on common brand/theme.
@@ -165,18 +165,17 @@ def _name_campaign(
 
     for node_data in component_emails:
         if 'email_id' in node_data:
-            # Get email data from database
-            with Session() as session:
-                email = session.query(Email).filter(Email.id == node_data['email_id']).first()
-                if email:
-                    subjects.append(email.subject or '')
-                    if email.from_addr:
-                        sender_domain = email.from_addr.split('@')[-1] if '@' in email.from_addr else ''
-                        domains.append(sender_domain)
-                    if email.reply_to:
-                        reply_domain = email.reply_to.split('@')[-1] if '@' in email.reply_to else ''
-                        domains.append(reply_domain)
-                    senders.append(email.from_addr or '')
+            # Get email data from database using the provided session
+            email = session.query(Email).filter(Email.id == node_data['email_id']).first()
+            if email:
+                subjects.append(email.subject or '')
+                if email.from_addr:
+                    sender_domain = email.from_addr.split('@')[-1] if '@' in email.from_addr else ''
+                    domains.append(sender_domain)
+                if email.reply_to:
+                    reply_domain = email.reply_to.split('@')[-1] if '@' in email.reply_to else ''
+                    domains.append(reply_domain)
+                senders.append(email.from_addr or '')
 
     # Find most common domain/brand
     domain_counts = defaultdict(int)
@@ -219,13 +218,14 @@ def _name_campaign(
     return "Campaign: Unknown"
 
 
-def persist_campaign(email: Email, campaign_id: int | None = None) -> int:
+def persist_campaign(email: Email, campaign_id: int | None = None, session: Session | None = None) -> int:
     """
     Persist an email to a campaign, creating the campaign if needed.
 
     Returns the campaign ID.
     """
-    session = Session()
+    if session is None:
+        session = Session()
 
     if campaign_id:
         # Check if campaign exists
@@ -325,7 +325,6 @@ def _create_campaign_with_email_pair(
             break
 
     # Get IOCs from both emails and find all emails that share them
-    from .models import IOC
 
     email1_iocs = session.query(EmailIOC).filter(EmailIOC.email_id == email1.id).all()
     email2_iocs = session.query(EmailIOC).filter(EmailIOC.email_id == email2.id).all()
@@ -345,9 +344,14 @@ def _create_campaign_with_email_pair(
     # Collect all email IDs to add to the campaign
     all_email_ids = [email1.id, email2.id] + [e.id for e in related_emails]
 
+    email_ids = [{'email_id': eid} for eid in all_email_ids]
     campaign = Campaign(
         name=name,
-        summary={'created_at': now.isoformat(), 'auto_grouped': True, 'email_ids': [{'email_id': eid} for eid in all_email_ids]},
+        summary={
+            'created_at': now.isoformat(),
+            'auto_grouped': True,
+            'email_ids': email_ids,
+        },
     )
     session.add(campaign)
     session.flush()

@@ -1,9 +1,8 @@
 """Tests for forensic PDF report generation."""
 
-import pytest
 import io
-from unittest.mock import MagicMock, patch
-from datetime import datetime
+
+import pytest
 
 from backend.app.forensics.report import ReportGenerator, generate_pdf_report
 
@@ -21,7 +20,7 @@ def extract_pdf_text(pdf_bytes: bytes) -> str:
         # Fallback: try to find text in raw bytes
         try:
             return pdf_bytes.decode("latin-1")
-        except:
+        except Exception:
             return ""
     reader = PdfReader(io.BytesIO(pdf_bytes))
     text = ""
@@ -99,7 +98,12 @@ def sample_analysis_response():
         "ip_intel": [
             {
                 "ip": "203.0.113.50",
-                "geo": {"country": "US", "country_code": "US", "region": "California", "city": "San Francisco"},
+                "geo": {
+                    "country": "US",
+                    "country_code": "US",
+                    "region": "California",
+                    "city": "San Francisco",
+                },
                 "asn": "AS12345",
                 "asn_org": "Example ISP",
                 "confidence": 0.9,
@@ -130,7 +134,12 @@ def sample_analysis_response():
             "return_path": "security@bank-secure-login.com",
             "reply_to": "support@bank-secure-login.com",
         },
-        "raw_headers": "From: security@bank-secure-login.com\nTo: victim@example.com\nSubject: Urgent: Verify your account\n\nThis is a test email.",
+        "raw_headers": (
+            "From: security@bank-secure-login.com\n"
+            "To: victim@example.com\n"
+            "Subject: Urgent: Verify your account\n\n"
+            "This is a test email."
+        ),
         "ml_result": {
             "label": "phishing",
             "probabilities": {"phishing": 0.92, "spam": 0.05, "legitimate": 0.03},
@@ -175,7 +184,9 @@ def generator():
 class TestReportGenerator:
     """Tests for ReportGenerator class."""
 
-    def test_generate_pdf_returns_bytes(self, generator, sample_email_detail, sample_analysis_response, sample_audit_log):
+    def test_generate_pdf_returns_bytes(
+        self, generator, sample_email_detail, sample_analysis_response, sample_audit_log
+    ):
         """Test that PDF generation returns valid bytes."""
         pdf_bytes = generator.generate(
             sample_email_detail,
@@ -189,7 +200,9 @@ class TestReportGenerator:
         # PDF header
         assert pdf_bytes[:4] == b"%PDF"
 
-    def test_generate_pdf_has_cover_page(self, generator, sample_email_detail, sample_analysis_response, sample_audit_log):
+    def test_generate_pdf_has_cover_page(
+        self, generator, sample_email_detail, sample_analysis_response, sample_audit_log
+    ):
         """Test that PDF contains cover page elements."""
         pdf_bytes = generator.generate(
             sample_email_detail,
@@ -201,7 +214,9 @@ class TestReportGenerator:
         content = extract_pdf_text(pdf_bytes)
         assert "FORENSIC ANALYSIS REPORT" in content or "Cover" in content.lower() or "Case ID" in content
 
-    def test_generate_pdf_has_verdict(self, generator, sample_email_detail, sample_analysis_response, sample_audit_log):
+    def test_generate_pdf_has_verdict(
+        self, generator, sample_email_detail, sample_analysis_response, sample_audit_log
+    ):
         """Test that PDF contains verdict information."""
         pdf_bytes = generator.generate(
             sample_email_detail,
@@ -213,7 +228,9 @@ class TestReportGenerator:
         content = extract_pdf_text(pdf_bytes)
         assert "high-risk" in content.lower() or "VERDICT" in content
 
-    def test_generate_pdf_has_auth_results(self, generator, sample_email_detail, sample_analysis_response, sample_audit_log):
+    def test_generate_pdf_has_auth_results(
+        self, generator, sample_email_detail, sample_analysis_response, sample_audit_log
+    ):
         """Test that PDF contains authentication results."""
         pdf_bytes = generator.generate(
             sample_email_detail,
@@ -225,10 +242,10 @@ class TestReportGenerator:
         content = extract_pdf_text(pdf_bytes)
         assert "SPF" in content or "DKIM" in content or "DMARC" in content
 
-    def test_generate_pdf_has_disclaimer(self, generator, sample_email_detail, sample_analysis_response, sample_audit_log):
+    def test_generate_pdf_has_disclaimer(
+        self, generator, sample_email_detail, sample_analysis_response, sample_audit_log
+    ):
         """Test that PDF contains the legal disclaimer."""
-        from backend.app.forensics.report import DISCLAIMER
-
         pdf_bytes = generator.generate(
             sample_email_detail,
             sample_analysis_response,
@@ -265,10 +282,10 @@ class TestReportGenerator:
             "raw_headers": "From: john.doe@company.com\nSubject: Quarterly Report\n\nAnnual report attached.",
         }
 
-        pdF_bytes = generator.generate(email_detail, analysis, [], email_detail["sha256"])
+        pdf_bytes = generator.generate(email_detail, analysis, [], email_detail["sha256"])
 
-        assert isinstance(pdF_bytes, bytes)
-        assert len(pdF_bytes) > 0
+        assert isinstance(pdf_bytes, bytes)
+        assert len(pdf_bytes) > 0
 
     def test_generate_pdf_handles_missing_data(self, generator):
         """Test PDF generation gracefully handles missing optional data."""
@@ -291,7 +308,9 @@ class TestReportGenerator:
 class TestGeneratePdfReport:
     """Tests for the generate_pdf_report convenience function."""
 
-    def test_generate_pdf_report_returns_bytes(self, generator, sample_email_detail, sample_analysis_response, sample_audit_log):
+    def test_generate_pdf_report_returns_bytes(
+        self, generator, sample_email_detail, sample_analysis_response, sample_audit_log
+    ):
         """Test convenience function returns valid PDF."""
         pdf_bytes = generate_pdf_report(
             sample_email_detail,

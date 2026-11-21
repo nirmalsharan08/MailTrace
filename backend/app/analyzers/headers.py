@@ -4,12 +4,10 @@ from __future__ import annotations
 import re
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import urlparse
 
 import tldextract
 
-from ..schemas import HeaderAnalysis, ParsedEmail, Severity, Signal
-
+from ..schemas import HeaderAnalysis, ParsedEmail, Severity
 
 # ---------------------------------------------------------------------------
 # Constants / patterns
@@ -176,7 +174,8 @@ def analyze_headers(email: ParsedEmail) -> HeaderAnalysis:
     email_in_display = re.search(r"[\w.+-]+@[\w.-]+\.\w+", display_lower)
     if email_in_display:
         display_email = email_in_display.group(0).lower()
-        if display_email != from_addr.lower() and not domains_match(extract_domain_from_email(display_email), from_domain):
+        display_domain = extract_domain_from_email(display_email)
+        if display_email != from_addr.lower() and not domains_match(display_domain, from_domain):
             res.add_signal(
                 name="display_name_email_mismatch",
                 severity=Severity.med,
@@ -214,7 +213,7 @@ def analyze_headers(email: ParsedEmail) -> HeaderAnalysis:
     if date_hdr:
         try:
             msg_date = parsedate_to_datetime(date_hdr)
-            from datetime import datetime, timezone, timedelta
+            from datetime import datetime, timedelta, timezone
             now = datetime.now(timezone.utc)
             # Only flag if date is MORE than 1 year in the past or more than 30 days in the future
             if msg_date > now + timedelta(days=30):
@@ -241,11 +240,12 @@ def analyze_headers(email: ParsedEmail) -> HeaderAnalysis:
                     first_received_date = parsed["timestamp"]
                     break
             if first_received_date and msg_date < first_received_date - timedelta(minutes=30):
+                first_rcv = first_received_date
                 res.add_signal(
                     name="date_before_received",
                     severity=Severity.med,
                     weight=0.6,
-                    evidence=f"Date header ({msg_date}) is earlier than first Received ({first_received_date})",
+                    evidence=f"Date header ({msg_date}) is earlier than first Received ({first_rcv})",
                     category="header",
                 )
                 res.date_issues.append("date_before_first_received")
@@ -285,13 +285,16 @@ def analyze_headers(email: ParsedEmail) -> HeaderAnalysis:
 
     # 6. Only 0-1 Received headers on mail claiming big provider
     if res.received_count <= 1 and from_domain:
-        big_providers = {"gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "google.com", "microsoft.com"}
+        big_providers = {
+            "gmail.com", "outlook.com", "hotmail.com", "yahoo.com",
+            "google.com", "microsoft.com"
+        }
         if any(p in from_domain for p in big_providers):
             res.add_signal(
                 name="too_few_received_headers",
                 severity=Severity.med,
                 weight=0.6,
-                evidence=f"Only {res.received_count} Received header(s) but From claims big provider ({from_domain})",
+                evidence=f"Only {res.received_count} Received header(s) for big provider ({from_domain})",
                 category="header",
             )
 

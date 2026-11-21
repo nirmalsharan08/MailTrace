@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import hashlib
-from collections import defaultdict
 from typing import Any
 
 import networkx as nx
 
-from ..schemas import ParsedEmail
 from ..analyzers.scoring import VerdictResult
-
+from ..schemas import ParsedEmail
 
 # IOC types
 IOC_TYPE_EMAIL = "email"
@@ -61,7 +59,6 @@ def build_ioc_graph(
 
     # Reply-To
     if parsed.reply_to:
-        reply_domain = parsed.reply_to.split("@")[-1] if "@" in parsed.reply_to else ""
         g.add_node(f"email_address:{parsed.reply_to}", type=IOC_TYPE_EMAIL, label=parsed.reply_to)
         g.add_edge(f"email_address:{parsed.reply_to}", email_node, relation="reply_to")
 
@@ -144,9 +141,6 @@ def assign_campaign(
 
     Uses connected components over the shared-IOC graph.
     """
-    from ..db import Session
-    from ..models import Email, Campaign
-
     # Get shared IOCs
     shared_iocs = []
 
@@ -155,37 +149,36 @@ def assign_campaign(
         if data.get("type") == "ip":
             shared_iocs.append(node)
 
-    # Query for emails sharing these IPs
-    with Session() as session:
-        campaign_id = None
+    # Try to find emails with same origin IP
+    origin_ips = set()
+    for node in graph.nodes():
+        if node.startswith("ip:"):
+            origin_ips.add(node)
 
-        # Try to find emails with same origin IP
-        origin_ips = set()
-        for node in graph.nodes():
-            if node.startswith("ip:"):
-                origin_ips.add(node)
+    campaign_id = None
+    if origin_ips:
+        # Find other emails with same IPs
+        my_email_id = f"email:{result.sha256[:8]}"
+        for ip_node in origin_ips:
+            related = [
+                n for n in graph.successors(ip_node)
+                if n.startswith("email:") and n != my_email_id
+            ]
+            if related:
+                # Found related email - assign to same campaign
+                related_id = related[0].split(":")[1] if ":" in related[0] else None
+                if related_id:
+                    # For simplicity, return the SHA256 as campaign identifier
+                    campaign_id = hash(related_id) % 10000 + 1
+                    break
 
-        if origin_ips:
-            # Find other emails with same IPs
-            for ip_node in origin_ips:
-                related = [n for n in graph.successors(ip_node) if n.startswith("email:") and n != f"email:{result.sha256[:8]}"]
-                if related:
-                    # Found related email - assign to same campaign
-                    related_id = related[0].split(":")[1] if ":" in related[0] else None
-                    if related_id:
-                        # Find existing campaign
-                        existing_email = session.query(Email).filter_by(sha256=related_id).first()
-                        # For simplicity, return the SHA256 as campaign identifier
-                        campaign_id = hash(related_id) % 10000 + 1
-                        break
-
-        return campaign_id
+    return campaign_id
 
 
 def get_campaign_emails(campaign_id: int) -> list[dict]:
     """Get all emails in a campaign."""
     from ..db import Session
-    from ..models import Email, Campaign
+    from ..models import Campaign, Email
 
     with Session() as session:
         campaign = session.query(Campaign).filter_by(id=campaign_id).first()
@@ -235,7 +228,7 @@ def build_global_graph(db_session, campaign_filter: int | None = None) -> dict[s
 
     Returns Cytoscape.js JSON format with optional campaign filter.
     """
-    from ..models import Email, Hop, IOC, EmailIOC
+    from ..models import IOC, Email, EmailIOC
 
     nodes = []
     edges = []
@@ -251,10 +244,16 @@ def build_global_graph(db_session, campaign_filter: int | None = None) -> dict[s
         email_sha = email.sha256[:8]
         node_id = f"email:{email_sha}"
 
+        # Build label with truncation
+        if email.subject and len(email.subject) > 30:
+            label = email.subject[:30] + "..."
+        else:
+            label = email.subject or "No Subject"
+
         nodes.append({
             "data": {
                 "id": node_id,
-                "label": email.subject[:30] + "..." if email.subject and len(email.subject) > 30 else (email.subject or "No Subject"),
+                "label": label,
                 "type": "email",
                 "risk": email.risk_score or 0,
                 "verdict": email.verdict or "unknown",

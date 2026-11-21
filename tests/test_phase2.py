@@ -1,19 +1,19 @@
 """Phase 2 tests: authentication (SPF/DKIM/DMARC) with mocked DNS."""
-import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
-from backend.app.analyzers.parser import parse_eml_bytes
+import pytest
+
 from backend.app.analyzers.auth import (
     analyze_auth,
-    check_spf,
     check_dkim,
     check_dmarc,
-    parse_auth_results_header,
-    parse_dmarc_record,
+    check_spf,
     domains_align,
     get_organizational_domain,
+    parse_auth_results_header,
+    parse_dmarc_record,
 )
-
+from backend.app.analyzers.parser import parse_eml_bytes
 
 # ---------------------------------------------------------------------------
 # Test fixtures
@@ -26,7 +26,7 @@ Date: Mon, 1 Jan 2024 10:00:00 +0000
 Message-ID: <msg-1@example.com>
 Return-Path: <alice@example.com>
 Received: from mail.example.com (mail.example.com [192.0.2.1])
-\tby mx.target.com with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000
+	by mx.target.com with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000
 MIME-Version: 1.0
 Content-Type: text/plain; charset="utf-8"
 
@@ -40,7 +40,7 @@ Date: Mon, 1 Jan 2024 10:00:00 +0000
 Message-ID: <msg-2@company.com>
 Return-Path: <attacker@evil.com>
 Received: from attacker.com (attacker.com [198.51.100.1])
-\tby mx.target.com with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000
+	by mx.target.com with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000
 MIME-Version: 1.0
 Content-Type: text/plain; charset="utf-8"
 
@@ -53,9 +53,11 @@ Subject: Test DKIM
 Date: Mon, 1 Jan 2024 10:00:00 +0000
 Message-ID: <msg-3@example.com>
 Return-Path: <alice@example.com>
-DKIM-Signature: v=1; a=rsa-sha256; d=example.com; s=selector1; h=from:to:subject:date; bh=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=; b=test
+DKIM-Signature: v=1; a=rsa-sha256; d=example.com; s=selector1; \
+    h=from:to:subject:date; \
+    bh=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=; b=test
 Received: from mail.example.com (mail.example.com [192.0.2.1])
-\tby mx.target.com with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000
+	by mx.target.com with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000
 MIME-Version: 1.0
 Content-Type: text/plain; charset="utf-8"
 
@@ -68,9 +70,10 @@ Subject: Test
 Date: Mon, 1 Jan 2024 10:00:00 +0000
 Message-ID: <msg-4@example.com>
 Return-Path: <alice@example.com>
-Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=alice@example.com; dkim=pass header.d=example.com; dmarc=pass header.from=example.com
+Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=alice@example.com; \
+    dkim=pass header.d=example.com; dmarc=pass header.from=example.com
 Received: from mail.example.com (mail.example.com [192.0.2.1])
-\tby mx.target.com with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000
+	by mx.target.com with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000
 MIME-Version: 1.0
 Content-Type: text/plain; charset="utf-8"
 
@@ -120,7 +123,8 @@ def test_parse_dmarc_record():
 
 
 def test_parse_auth_results_header():
-    header = "mx.example.com; spf=pass smtp.mailfrom=alice@example.com; dkim=pass header.d=example.com; dmarc=pass header.from=example.com"
+    header = ("mx.example.com; spf=pass smtp.mailfrom=alice@example.com; "
+              "dkim=pass header.d=example.com; dmarc=pass header.from=example.com")
     parsed = parse_auth_results_header(header)
     assert parsed["authserv_id"] == "mx.example.com"
     assert parsed["methods"]["spf"] == "pass"
@@ -321,7 +325,9 @@ def test_analyze_auth_offline_mode(mock_txt, mock_dkim, mock_spf):
         assert res.spf == "none"
         assert res.dkim == "none"
         assert res.dmarc == "none"
-        assert any("offline_mode" in e for e in res.errors) or any("offline_mode" in str(d) for d in res.details.values())
+        has_offline = ("offline_mode" in e for e in res.errors)
+        has_offline_details = any("offline_mode" in str(d) for d in res.details.values())
+        assert has_offline or has_offline_details
     finally:
         settings.offline_mode = old_offline
 

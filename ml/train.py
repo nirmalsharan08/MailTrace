@@ -28,7 +28,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.app.analyzers.content_ml import train_model
 
-
 if __name__ == "__main__":
     data_dir = Path(__file__).parent / "data"
     model_path = Path(__file__).parent / "models" / "content.joblib"

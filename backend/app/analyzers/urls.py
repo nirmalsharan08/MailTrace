@@ -4,16 +4,13 @@ from __future__ import annotations
 import hashlib
 import mimetypes
 import re
-from functools import lru_cache
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
 from ..config import get_settings
-from ..schemas import AnalyzerResult, Signal, Severity
-
+from ..schemas import AnalyzerResult, Severity
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -173,7 +170,7 @@ def extract_links(html: str, text: str = "") -> list[dict[str, Any]]:
         bare_url_re = re.compile(r'https?://[^\s<>"\'()]+', re.IGNORECASE)
         for m in bare_url_re.finditer(text):
             url = m.group(0)
-            if not any(l["url"] == url for l in links):
+            if not any(link_item["url"] == url for link_item in links):
                 obj = URLObj(url)
                 links.append({
                     "url": url,
@@ -285,13 +282,12 @@ def analyze_urls_attachments(email) -> URLResult:
     res.links = extract_links(html, text)
 
     # Extract URLs from text body as well
-    from email.message import EmailMessage
     raw_text_urls = []
     if text:
         bare_url_re = re.compile(r'https?://[^\s<>"\'()]+', re.IGNORECASE)
         for m in bare_url_re.finditer(text):
             url = m.group(0)
-            if not any(l["url"] == url for l in res.links):
+            if not any(link_item["url"] == url for link_item in res.links):
                 raw_text_urls.append(url)
 
     for url in raw_text_urls:
@@ -375,7 +371,7 @@ def analyze_urls_attachments(email) -> URLResult:
                 )
 
     # Collect flags
-    res.url_flags = list(set(f for l in res.links for f in l["flags"]))
-    res.attachment_flags = list(set(f for a in res.attachments for f in a["flags"]))
+    res.url_flags = list(set(flag for link_item in res.links for flag in link_item["flags"]))
+    res.attachment_flags = list(set(flag for attachment in res.attachments for flag in attachment["flags"]))
 
     return res

@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..config import get_settings, DATA_DIR
+from ..config import DATA_DIR, get_settings
 from ..db import SessionLocal
-from ..models import Email, AuditLog
+from ..models import AuditLog, Email
 
 logger = __import__("logging").getLogger(__name__)
 
@@ -225,7 +224,6 @@ def purge_expired_emails() -> dict[str, Any]:
 
     try:
         with SessionLocal() as session:
-            from sqlalchemy import func
 
             expired_emails = session.query(Email).filter(
                 Email.received_at < datetime.fromtimestamp(cutoff, tz=timezone.utc)

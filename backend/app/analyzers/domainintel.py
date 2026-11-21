@@ -1,21 +1,18 @@
 """Domain Intelligence analyzer: WHOIS, DNS, lookalike detection per CLAUDE.md 6.5."""
 from __future__ import annotations
 
-import ipaddress
-import re
-import socket
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-import dns.resolver
 import dns.exception
+import dns.resolver
 import tldextract
 import whois
 
 from ..config import get_settings, load_brands, load_json
-from ..schemas import AnalyzerResult, Signal, Severity
+from ..schemas import AnalyzerResult, Severity
 
 # Fixtures path for offline mode
 FIXTURES_PATH = Path(__file__).resolve().parent.parent.parent.parent / "samples" / "fixtures.json"
@@ -48,7 +45,6 @@ def _is_offline_mode() -> bool:
 def dns_txt_cached(domain: str) -> list[str]:
     """Fetch TXT records with caching."""
     import dns.resolver
-    import socket
     if _is_offline_mode():
         return []
     try:
@@ -248,13 +244,15 @@ def detect_lookalikes(domain: str, brands: list[str] | None = None) -> list[dict
                 decoded = '.'.join(decoded_labels)
                 # Check both the raw decoded and normalized versions
                 # (normalized handles Unicode confusables like Cyrillic)
-                if brand_lower in decoded.lower() or brand_lower in normalize_homoglyphs(decoded).lower():
+                decoded_norm = normalize_homoglyphs(decoded).lower()
+                if brand_lower in decoded.lower() or brand_lower in decoded_norm:
                     results.append({
                         "type": "punycode",
                         "brand": brand,
                         "domain": domain,
                         "decoded": decoded,
-                        "decoded_normalized": normalize_homoglyphs(decoded).lower() if decoded != normalize_homoglyphs(decoded) else None,
+                        "decoded_normalized": decoded_norm
+                        if decoded != normalize_homoglyphs(decoded) else None,
                     })
             except Exception:
                 pass
@@ -367,7 +365,10 @@ def analyze_domain(domain: str) -> dict[str, Any]:
                 creation_dt = None
 
             if creation_dt:
-                result["age_days"] = (datetime.now(timezone.utc) - creation_dt.replace(tzinfo=timezone.utc)).days
+                age_delta = datetime.now(timezone.utc) - creation_dt.replace(
+                    tzinfo=timezone.utc
+                )
+                result["age_days"] = age_delta.days
         except Exception:
             pass
 
@@ -478,17 +479,26 @@ def analyze_domain_intel(email: Any) -> DomainIntelResult:
 
     res.domain = ", ".join(list(domains_to_check))[:100]
     res.lookalikes = all_lookalikes
-    res.mx_records = [m for info in [analyze_domain(d) for d in domains_to_check] for m in info.get("dns", {}).get("mx", []) if m][:10]
+
+    # Collect MX records
+    mx_records = []
+    for d in domains_to_check:
+        info = analyze_domain(d)
+        mx_records.extend(info.get("dns", {}).get("mx", []))
+    res.mx_records = mx_records[:10]
 
     # Add lookalike signals
     for lk in all_lookalikes:
+        brand = lk.get('brand', 'unknown')
+        lk_type = lk.get('type')
+        lk_domain = lk.get('domain', '')
         res.add_signal(
             name="lookalike_domain",
             severity=Severity.high,
             weight=1.0,
-            evidence=f"Domain looks like brand '{lk.get('brand', 'unknown')}' via {lk.get('type')}: {lk.get('domain', '')}",
+            evidence=f"Domain looks like brand '{brand}' via {lk_type}: {lk_domain}",
             category="domain",
         )
-        res.flags.append(f"lookalike:{lk.get('type')}")
+        res.flags.append(f"lookalike:{lk_type}")
 
     return res

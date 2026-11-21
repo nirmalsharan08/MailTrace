@@ -1,14 +1,11 @@
 """Phase 7 tests: Database, custody, and API endpoints."""
 import hashlib
-import json
-from datetime import datetime
-from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from unittest.mock import patch, MagicMock
 
 from backend.app.models import Base
 
@@ -18,10 +15,9 @@ class TestCustody:
 
     def test_store_evidence_preserves_content(self, tmp_path):
         """Test that evidence is stored correctly."""
-        from backend.app.forensics import custody
-
         # Override DATA_DIR for test isolation
         import backend.app.config as config
+        from backend.app.forensics import custody
         original_data_dir = config.DATA_DIR
         config.DATA_DIR = tmp_path / "data"
         config.EVIDENCE_DIR = config.DATA_DIR / "evidence"
@@ -40,9 +36,8 @@ class TestCustody:
 
     def test_store_evidence_no_overwrite(self, tmp_path):
         """Test that existing evidence files are not overwritten."""
-        from backend.app.forensics import custody
-
         import backend.app.config as config
+        from backend.app.forensics import custody
         original_data_dir = config.DATA_DIR
         config.DATA_DIR = tmp_path / "data"
         config.EVIDENCE_DIR = config.DATA_DIR / "evidence"
@@ -56,7 +51,7 @@ class TestCustody:
 
         # Try to store different content
         raw_bytes = b"Different content"
-        path = custody.store_evidence(raw_bytes, sha256)
+        custody.store_evidence(raw_bytes, sha256)
 
         # Content should not change
         assert existing_path.read_bytes() == b"Original content"
@@ -78,8 +73,8 @@ class TestCustody:
              patch("backend.app.forensics.custody.SessionLocal", TestingSessionLocal):
 
             # Write entries
-            entry1 = custody.write_audit_entry("test_action_1", "email123", "test_actor")
-            entry2 = custody.write_audit_entry("test_action_2", "email456", "test_actor")
+            custody.write_audit_entry("test_action_1", "email123", "test_actor")
+            custody.write_audit_entry("test_action_2", "email456", "test_actor")
 
             # Verify chain - pass the session directly
             test_db = TestingSessionLocal()
@@ -121,6 +116,7 @@ class TestAPIEndpoints:
         """Create a test client with proper database injection."""
         from sqlalchemy import create_engine
         from sqlalchemy.orm import sessionmaker
+
         from backend.app.models import Base
 
         # Create fresh in-memory database
@@ -299,7 +295,6 @@ class TestAuditTamperingDetection:
 
     def test_tampered_audit_detected(self):
         """Test that tampered audit logs are detected."""
-        from backend.app.forensics import custody
         import hashlib
 
         # The verify_audit_chain function should detect when hashes don't match
@@ -325,9 +320,8 @@ class TestEvidenceStorage:
 
     def test_evidence_file_read_only(self, tmp_path):
         """Test that evidence files are stored read-only."""
-        from backend.app.forensics import custody
-
         import backend.app.config as config
+        from backend.app.forensics import custody
         original_data_dir = config.DATA_DIR
         config.DATA_DIR = tmp_path / "data"
         config.EVIDENCE_DIR = config.DATA_DIR / "evidence"
@@ -345,9 +339,8 @@ class TestEvidenceStorage:
 
     def test_evidence_not_overwritten(self, tmp_path):
         """Test that evidence files are never overwritten."""
-        from backend.app.forensics import custody
-
         import backend.app.config as config
+        from backend.app.forensics import custody
         original_data_dir = config.DATA_DIR
         config.DATA_DIR = tmp_path / "data"
         config.EVIDENCE_DIR = config.DATA_DIR / "evidence"

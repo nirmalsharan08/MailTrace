@@ -16,10 +16,10 @@ Uses documentation IP ranges:
 - 198.51.100.0/24 (TEST-NET-2)
 - 203.0.113.0/24 (TEST-NET-3)
 """
+
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timedelta
 from pathlib import Path
 
 
@@ -36,10 +36,8 @@ def main():
     samples_dir = Path(__file__).parent.parent / "samples"
     samples_dir.mkdir(exist_ok=True)
 
-    now = datetime.utcnow()
-
     # 1. legit_newsletter.eml - Clean, SPF/DKIM pass
-    legit_newsletter = f"""From: newsletter@techdaily.com
+    legit_newsletter = """From: newsletter@techdaily.com
 To: subscriber@example.com
 Subject: Daily Tech Brief - November 19, 2024
 Message-ID: <techdaily-20241119@example.com>
@@ -50,7 +48,8 @@ Received: from mail.techdaily.com (mail.techdaily.com [192.0.2.10])
 Received: from localhost (localhost [127.0.0.1])
     by mail.techdaily.com (Postfix) with ESMTPSA id ABCD1233
     for <subscriber@example.com>; Mon, 19 Nov 2024 07:59:55 +0000
-Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=techdaily.com; dkim=pass (signature was verified)
+Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=techdaily.com; \
+    dkim=pass (signature was verified)
 
 Dear Subscriber,
 
@@ -70,7 +69,7 @@ Visit our website: https://techdaily.com/newsletter
     print(f"legit_newsletter.eml: {sha256[:16]}...")
 
     # 2. legit_internal.eml - Normal internal mail
-    legit_internal = f"""From: alice@ourcompany.com
+    legit_internal = """From: alice@ourcompany.com
 To: bob@ourcompany.com
 Subject: Quarterly Planning Meeting
 Message-ID: <Meeting-20241119-001@ourcompany.com>
@@ -81,7 +80,8 @@ Received: from mail.ourcompany.com (mail.ourcompany.com [192.0.2.20])
 Received: from localhost (localhost [127.0.0.1])
     by mail.ourcompany.com (Postfix) with ESMTPSA id EFGH5677
     for <bob@ourcompany.com>; Mon, 19 Nov 2024 09:30:00 +0000
-Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=ourcompany.com; dkim=pass (signature was verified)
+Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=ourcompany.com; \
+    dkim=pass (signature was verified)
 
 Hi Bob,
 
@@ -102,7 +102,7 @@ CTO, OurCompany Inc.
     print(f"legit_internal.eml: {sha256[:16]}...")
 
     # 3. phish_bank_lookalike.eml - Lookalike domain, urgency, fake login
-    phish_bank = f"""From: "HDFC Secure Banking" <security@hdfc-secure-login.com>
+    phish_bank = """From: "HDFC Secure Banking" <security@hdfc-secure-login.com>
 To: victim@customer.com
 Subject: URGENT: Verify Your HDFC Account Immediately!
 Message-ID: <phish-hdfc-2024@fake.com>
@@ -126,7 +126,8 @@ This is a limited time offer and you must act within 24 hours.
 
 Thank you for choosing HDFC Bank.
 
-Note: This email may contain confidential information. If you received this email by mistake, please notify us immediately.
+Note: This email may contain confidential information. If you
+received this email by mistake, please notify us immediately.
 
 Sincerely,
 HDFC Bank Security Team
@@ -140,7 +141,7 @@ DISCLAIMER: This email may contain privileged information. Unauthorized use is p
     print(f"phish_bank_lookalike.eml: {sha256[:16]}...")
 
     # 4. bec_ceo_wire.eml - CEO impersonation, wire request
-    bec_ceo_wire = f"""From: "John Smith" <john.smith@gmail.com>
+    bec_ceo_wire = """From: "John Smith" <john.smith@gmail.com>
 To: finance@ourcompany.com
 Subject: Urgent: Wire Transfer Details Updated
 Message-ID: <wire-urgent-001@external.net>
@@ -153,7 +154,8 @@ X-Mailer: Microsoft Outlook 16.0
 
 Hi Team,
 
-I'm in a meeting and can't call right now. Please process the wire transfer of $250,000 to the updated account below.
+I'm in a meeting and can't call right now. Please process the wire
+transfer of $250,000 to the updated account below.
 
 The banking details have changed - use the new IBAN for this payment.
 
@@ -175,7 +177,7 @@ CONFIDENTIAL: This email contains sensitive information.
     print(f"bec_ceo_wire.eml: {sha256[:16]}...")
 
     # 5. spoof_domain.eml - Forged From, SPF fail, no DKIM
-    spoof_domain = f"""From: "Amazon Security" <no-reply@email Amazon.com>
+    spoof_domain = """From: "Amazon Security" <no-reply@email Amazon.com>
 To: user@customer.com
 Subject: Unusual Sign-In Detected - Action Required
 Message-ID: <amazon-spoof-2024@amazon-security.com>
@@ -201,7 +203,7 @@ This email was sent to user@customer.com
     print(f"spoof_domain.eml: {sha256[:16]}...")
 
     # 6. invoice_malware.eml - Fake invoice with dangerous attachment
-    invoice_malware = f"""From: billing@billing-global.com
+    invoice_malware = """From: billing@billing-global.com
 To: accounts@ourcompany.com
 Subject: Invoice #INV-2024-11-18 - Urgent Payment Required
 Message-ID: <invoice-20241118@billing-global.com>
@@ -229,7 +231,38 @@ Content-Type: application/pdf; name="invoice.pdf.exe"
 Content-Transfer-Encoding: base64
 Content-Disposition: attachment; filename="invoice.pdf.exe"
 
-{RMSEN_BASE64_PLACEHOLDER}
+JVBERi0xLjQKMSAwIG9iago8PC9UeXBlL0NhdGFsb2cvUGFnZXMgMiAwIFI+PgplbmRvYmoK
+MiAwIG9iago8PC9UeXBlL1BhZ2VzL0tpZHMgWzMgMCBSXS9Db3VudCAxPj4KZW5kb2JqCjMg
+MCBvYmoKPDwvVHlwZS9QYWdlL1BhcmVudCAyIDAgUi9SZXNvdXJjZXMgPDwvRm9udCA8PAov
+VHlwZS9Gb250Ci9TdWJ0eXBlL1R5cGUxCi9CYXNlRm9udC9IZWx2ZXRpY2ENCj4+Pj4+Ci9D
+b250ZW50cyA0IDAgUi9NZWRpYUJveFswIDAgNjEyIDc5Ml0KPj4KZW5kb2JqCjQgMCBvYmoK
+PDwvTGVuZ3RoIDU1Pj4Kc3RyZWFtCnic7VHBb9owEH3f2rL2uZ5FJZpEiJqJXkqIcW1hS2
+tE7WJxSqgVhW2FhX1uB9w8c3g55m9mRk2q0q5m8jK6vN9fH2vT1yO5pL3xK4sZ8wE7qR6t
+Y2uP1vG0cFJhM8dKbN7xQjL3tS5wP9vA2eF4yK6zH8mC1nB5qJ7dR3tS6uV2wE9pL4xK8z
+Y1nG7sQ3fC0rT5vB8wE2pS6yH9mJ4zK1nB7qF3xV5tR8wP0sL2cJ6yE1nG7qB4zK8mP1v
+F5tR2sH9cW6yJ3nE8qK7tB1xV4zL0sF2gP6mH9nJ3cB7wR1yV5tS8xK2zL4nB6qF0pW7J
+3cM8vR2tE5yH1nJ7bK4sQ9xW6lP0zF3tG8mC5vJ2nR7yB1xS4zH0kW8lQ6tF9nB3pE7cJ
+2vR5yH8mJ4zK1nB7qF3xV5tR8wP0sL2cJ6yE1nG7qB4zK8mP1vF5tR2sH9cW6yJ3nE8qK7
+tB1xV4zL0sF2gP6mH9nJ3cB7wR1yV5tS8xK2zL4nB6qF0pW7J3cM8vR2tE5yH1nJ7bK4sQ
+9xW6lP0zF3tG8mC5vJ2nR7yB1xS4zH0kW8lQ6tF9nB3pE7cJ2vR5yH8mJ4zK1nB7qF3xVt
+R8wP0sL2cJ6yE1nG7qB4zK8mP1vF5tR2sH9cW6yJ3nE8qK7tB1xV4zL0sF2gP6mH9nJ3cB
+7wR1yV5tS8xK2zL4nB6qF0pW7J3cM8vR2tE5yH1nJ7bK4sQ9xW6lP0zF3tG8mC5vJ2nR7y
+B1xS4zH0kW8lQ6tF9nB3pE7cJ2vR5yH8mJ4zK1nB7qF3xVtR8wP0sL2cJ6yE1nG7qB4zK8
+mP1vF5tR2sH9cW6yJ3nE8qK7tB1xV4zL0sF2gP6mH9nJ3cB7wR1yV5tS8xK2zL4nB6qF0p
+W7J3cM8vR2tE5yH1nJ7bK4sQ9xW6lP0zF3tG8mC5vJ2nR7yB1xS4zH0kW8lQ6tF9nB3pE7
+cJ2vR5yH8mJ4zK1nB7qF3xVtR8wP0sL2cJ6yE1nG7qB4zK8mP1vF5tR2sH9cW6yJ3nE8qK7
+tB1xV4zL0sF2gP6mH9nJ3cB7wR1yV5tS8xK2zL4nB6qF0pW7J3cM8vR2tE5yH1nJ7bK4sQ
+9xW6lP0zF3tG8mC5vJ2nR7yB1xS4zH0kW8lQ6tF9nB3pE7cJ2vR5yH8mJ4zK1nB7qF3xVt
+R8wP0sL2cJ6yE1nG7qB4zK8mP1vF5tR2sH9cW6yJ3nE8qK7tB1xV4zL0sF2gP6mH9nJ3cB
+7wR1yV5tS8xK2zL4nB6qF0pW7J3cM8vR2tE5yH1nJ7bK4sQ9xW6lP0zF3tG8mC5vJ2nR7y
+B1xS4zH0kW8lQ6tF9nB3pE7cJ2vR5yH8mJ4zK1nB7qF3xVtR8wP0sL2cJ6yE1nG7qB4zK8
+mP1vF5tR2sH9cW6yJ3nE8qK7tB1xV4zL0sF2gP6mH9nJ3cB7wR1yV5tS8xK2zL4nB6qF0p
+W7J3cM8vR2tE5yH1nJ7bK4sQ9xW6lP0zF3tG8mC5vJ2nR7yB1xS4zH0kW8lQ6tF9nB3pE7
+cJ2vR5yH8mJ4zK1nB7qF3xVtR8wP0sL2cJ6yE1nG7qB4zK8mP1vF5tR2sH9cW6yJ3nE8qK7
+tB1xV4zL0sF2gP6mH9nJ3cB7wR1yV5tS8xK2zL4nB6qF0pW7J3cM8vR2tE5yH1nJ7bK4sQ
+9xW6lP0zF3tG8mC5vJ2nR7yB1xS4zH0kW8lQ6tF9nB3pE7cJ2vR5yH8mJ4zK1nB7qF3xVt
+R8wP0sL2cJ6yE1nG7qB4zK8mP1vF5tR2sH9cW6yJ3nE8qK7tB1xV4zL0sF2gP6mH9nJ3cA
+=="
 
 ------=_Part_0_12345678.20241118--
 """
@@ -237,7 +270,7 @@ Content-Disposition: attachment; filename="invoice.pdf.exe"
     print(f"invoice_malware.eml: {sha256[:16]}...")
 
     # 7. tor_origin.eml - Tor exit IP in Received chain
-    tor_origin = f"""From: "Dark Web Market" <deals@tornode.onion>
+    tor_origin = """From: "Dark Web Market" <deals@tornode.onion>
 To: buyer@marketplace.com
 Subject: Exclusive Offer - Bitcoin Only
 Message-ID: <tor-dark-deal@anonym.onion>
@@ -264,7 +297,7 @@ DISCLAIMER: This is an automated message.
     print(f"tor_origin.eml: {sha256[:16]}...")
 
     # 8-10. Campaign emails - sharing IP and Reply-To
-    campaign_email_1 = f"""From: "Service Update" <updates@service-update.net>
+    campaign_email_1 = """From: "Service Update" <updates@service-update.net>
 To: user1@example.com
 Subject: Important: Service Update Required
 Message-ID: <camp1-2024@example.com>
@@ -288,7 +321,7 @@ Service Update Team
     write_eml(samples_dir / "campaign_a1.eml", campaign_email_1)
     print(f"campaign_a1.eml: {hashlib.sha256(campaign_email_1.encode()).hexdigest()[:16]}...")
 
-    campaign_email_2 = f"""From: "Account Alert" <alerts@service-update.net>
+    campaign_email_2 = """From: "Account Alert" <alerts@service-update.net>
 To: user2@example.com
 Subject: Action Required: Account Verification
 Message-ID: <camp2-2024@example.com>
@@ -309,7 +342,7 @@ Security Team
     write_eml(samples_dir / "campaign_a2.eml", campaign_email_2)
     print(f"campaign_a2.eml: {hashlib.sha256(campaign_email_2.encode()).hexdigest()[:16]}...")
 
-    campaign_email_3 = f"""From: "System Notification" <notice@service-update.net>
+    campaign_email_3 = """From: "System Notification" <notice@service-update.net>
 To: user3@example.com
 Subject: Urgent: Security Protocol Update
 Message-ID: <camp3-2024@example.com>
@@ -334,7 +367,7 @@ System Administrator
     tor_list_path = Path(__file__).parent.parent / "data" / "tor_exit_list.txt"
     tor_list_path.parent.mkdir(exist_ok=True)
     tor_list_path.write_text("198.51.100.1\n")
-    print(f"tor_exit_list.txt: cached")
+    print("tor_exit_list.txt: cached")
 
     print("\nAll samples generated successfully!")
 

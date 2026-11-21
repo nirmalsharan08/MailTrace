@@ -3,13 +3,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from ..config import get_settings, load_execs
-from ..schemas import AnalyzerResult, Signal, Severity
-
+from ..schemas import AnalyzerResult, Severity, Signal
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -23,7 +21,9 @@ def _is_offline_mode() -> bool:
     return _get_settings().offline_mode
 
 
-MODEL_PATH = Path(__file__).resolve().parent.parent.parent.parent / "ml" / "models" / "content.joblib"
+MODEL_PATH = (
+    Path(__file__).resolve().parent.parent.parent.parent / "ml" / "models" / "content.joblib"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -152,8 +152,10 @@ def detect_invoice_patterns_signals(text: str) -> list[Signal]:
     return signals
 
 
-def detect_exec_impersonation(display_name: str, from_addr: str, reply_to: str) -> list[Signal]:
-    """Detect executive impersonation: display name matches exec but address is external/free-mail."""
+def detect_exec_impersonation(
+    display_name: str, from_addr: str, reply_to: str
+) -> list[Signal]:
+    """Detect executive impersonation: display name matches exec, address is external/free-mail."""
     signals = []
     execs = load_execs()
 
@@ -174,27 +176,39 @@ def detect_exec_impersonation(display_name: str, from_addr: str, reply_to: str) 
         if from_addr:
             from_domain = from_addr.split("@")[-1] if "@" in from_addr else ""
             # Free email providers
-            free_providers = {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com",
-                            "aol.com", "icloud.com", "protonmail.com", "mail.com"}
+            free_providers = {
+                "gmail.com", "yahoo.com", "outlook.com", "hotmail.com",
+                "aol.com", "icloud.com", "protonmail.com", "mail.com",
+            }
 
             if from_domain in free_providers:
-                signals.append(Signal(
-                    name="exec_impersonation_free_mail",
-                    severity=Severity.high,
-                    weight=0.9,
-                    evidence=f"Display name '{display_name}' matches exec '{exec_found}' but uses free email {from_domain}",
-                    category="bec",
-                ))
+                signals.append(
+                    Signal(
+                        name="exec_impersonation_free_mail",
+                        severity=Severity.high,
+                        weight=0.9,
+                        evidence=(
+                            f"Display name '{display_name}' matches exec "
+                            f"'{exec_found}' but uses free email {from_domain}"
+                        ),
+                        category="bec",
+                    )
+                )
             elif reply_to:
                 reply_domain = reply_to.split("@")[-1] if "@" in reply_to else ""
                 if reply_domain != from_domain:
-                    signals.append(Signal(
-                        name="exec_impersonation_reply_to_mismatch",
-                        severity=Severity.high,
-                        weight=0.85,
-                        evidence=f"Executive impersonation: display name '{display_name}' with mismatched Reply-To",
-                        category="bec",
-                    ))
+                    signals.append(
+                        Signal(
+                            name="exec_impersonation_reply_to_mismatch",
+                            severity=Severity.high,
+                            weight=0.85,
+                            evidence=(
+                                f"Executive impersonation: display name "
+                                f"'{display_name}' with mismatched Reply-To"
+                            ),
+                            category="bec",
+                        )
+                    )
 
     return signals
 
@@ -203,7 +217,12 @@ def detect_confidentiality_requests(text: str) -> list[Signal]:
     """Detect 'keep this confidential' type requests."""
     signals = []
     text_lower = text.lower()
-    patterns = ["keep.*this.*confidential", "do not share", "strictly confidential", "not for public"]
+    patterns = [
+        "keep.*this.*confidential",
+        "do not share",
+        "strictly confidential",
+        "not for public",
+    ]
     for pattern in patterns:
         if re.search(pattern, text_lower, re.IGNORECASE):
             signals.append(Signal(
@@ -241,7 +260,6 @@ def analyze_content(subject: str, body_text: str, body_html: str,
     ml_result = None
     try:
         import joblib
-        from sklearn.feature_extraction.text import TfidfVectorizer
 
         if MODEL_PATH.exists():
             model_data = joblib.load(MODEL_PATH)
@@ -264,7 +282,11 @@ def analyze_content(subject: str, body_text: str, body_html: str,
                 else:
                     X_dense = X.toarray() if hasattr(X, 'toarray') else X
                 top_indices = X_dense.argsort()[-10:][::-1]
-                res.top_terms = [feature_names[i] for i in top_indices if feature_names[i] in combined_text.lower()][:5]
+                res.top_terms = [
+                    feature_names[i]
+                    for i in top_indices
+                    if feature_names[i] in combined_text.lower()
+                ][:5]
     except Exception:
         pass
 
@@ -319,11 +341,12 @@ def analyze_content(subject: str, body_text: str, body_html: str,
 
     # Add ML probability signal if phishing detected
     if ml_result == "phishing" or res.probabilities.get("phishing", 0) > 0.5:
+        phishing_prob = res.probabilities.get("phishing", 0.5)
         res.add_signal(
             name="ml_phishing_probability",
             severity=Severity.high,
-            weight=0.9 * res.probabilities.get("phishing", 0.5),
-            evidence=f"ML model detected phishing with probability {res.probabilities.get('phishing', 0.5):.2f}",
+            weight=0.9 * phishing_prob,
+            evidence=f"ML model detected phishing with probability {phishing_prob:.2f}",
             category="ml",
         )
 
@@ -345,15 +368,23 @@ def train_model(data_dir: str | Path = None, model_path: str | Path = None) -> d
     Returns metrics dict.
     """
     from pathlib import Path
+
     import joblib
-    import numpy as np
     from sklearn.feature_extraction.text import TfidfVectorizer
     from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import (
+        classification_report,
+        confusion_matrix,
+        f1_score,
+        precision_score,
+        recall_score,
+    )
     from sklearn.model_selection import train_test_split
-    from sklearn.metrics import classification_report, confusion_matrix, precision_score, recall_score, f1_score
 
     if data_dir is None:
-        data_dir = Path(get_settings().data_dir) if hasattr(get_settings(), 'data_dir') else Path("ml/data")
+        data_dir = Path(get_settings().data_dir) if hasattr(
+            get_settings(), "data_dir"
+        ) else Path("ml/data")
     else:
         data_dir = Path(data_dir)
 
@@ -405,7 +436,6 @@ def train_model(data_dir: str | Path = None, model_path: str | Path = None) -> d
     # Check for Enron dataset
     enron_dir = data_dir / "enron"
     if enron_dir.exists():
-        from sklearn.utils import shuffle
         for item in enron_dir.glob("**/*.txt"):
             try:
                 content = item.read_text(errors='ignore')[:10000]
@@ -424,34 +454,20 @@ def train_model(data_dir: str | Path = None, model_path: str | Path = None) -> d
 
     # Stratified split
     unique_labels = set(labels)
-    if len(unique_labels) < 2 or any(labels.count(l) < 2 for l in unique_labels):
+    if len(unique_labels) < 2 or any(labels.count(label) < 2 for label in unique_labels):
         # Not enough samples for stratified split
-        texts_train, texts_test, labels_train, labels_test = texts, texts, labels, labels
+        texts_train, texts_test, labels_train, labels_test = (
+            texts,
+            texts,
+            labels,
+            labels,
+        )
     else:
         texts_train, texts_test, labels_train, labels_test = train_test_split(
             texts, labels, test_size=0.2, random_state=42, stratify=labels
         )
 
-    # TF-IDF Vectorizer: word 1-2 grams + char 3-5 grams
-    vectorizer = TfidfVectorizer(
-        analyzer='word',
-        ngram_range=(1, 2),
-        max_features=5000,
-        lowercase=True,
-    )
-
-    # Char ngrams for additional features
-    char_vectorizer = TfidfVectorizer(
-        analyzer='char',
-        ngram_range=(3, 5),
-        max_features=2000,
-        lowercase=True,
-    )
-
-    # Combine features
-    from sklearn.pipeline import FeatureUnion
-
-    # Simple pipeline with just word ngrams
+    # TF-IDF Vectorizer
     vectorizer = TfidfVectorizer(
         ngram_range=(1, 2),
         max_features=5000,
@@ -476,9 +492,15 @@ def train_model(data_dir: str | Path = None, model_path: str | Path = None) -> d
 
     # Metrics
     metrics = {
-        "precision_weighted": precision_score(labels_test, predictions, average='weighted', zero_division=0),
-        "recall_weighted": recall_score(labels_test, predictions, average='weighted', zero_division=0),
-        "f1_weighted": f1_score(labels_test, predictions, average='weighted', zero_division=0),
+        "precision_weighted": precision_score(
+            labels_test, predictions, average='weighted', zero_division=0
+        ),
+        "recall_weighted": recall_score(
+            labels_test, predictions, average='weighted', zero_division=0
+        ),
+        "f1_weighted": f1_score(
+            labels_test, predictions, average='weighted', zero_division=0
+        ),
         "classification_report": classification_report(labels_test, predictions, zero_division=0),
         "confusion_matrix": confusion_matrix(labels_test, predictions).tolist(),
         "training_samples": len(texts_train),

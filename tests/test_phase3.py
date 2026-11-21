@@ -1,26 +1,26 @@
 """Phase 3 tests: origin trace + IP intel."""
-import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
-from backend.app.analyzers.parser import parse_eml_bytes
-from backend.app.analyzers.origin import (
-    analyze_origin,
-    parse_received_header_full,
-    is_private_ip,
-    is_trusted_relay,
-    check_helo_rdns_match,
-    calculate_trace_confidence,
-    get_origin_summary,
-)
+import pytest
+
 from backend.app.analyzers.ipintel import (
     analyze_ip,
-    is_private_ip as ipintel_is_private,
     is_tor_exit,
     load_tor_exits,
-    geoip_lookup_offline,
-    geoip_lookup_online,
 )
-
+from backend.app.analyzers.ipintel import (
+    is_private_ip as ipintel_is_private,
+)
+from backend.app.analyzers.origin import (
+    analyze_origin,
+    calculate_trace_confidence,
+    check_helo_rdns_match,
+    get_origin_summary,
+    is_private_ip,
+    is_trusted_relay,
+    parse_received_header_full,
+)
+from backend.app.analyzers.parser import parse_eml_bytes
 
 # ---------------------------------------------------------------------------
 # Test fixtures
@@ -126,7 +126,10 @@ Test
 # ---------------------------------------------------------------------------
 
 def test_parse_received_header_basic():
-    header = "from mail.example.com (mail.example.com [192.0.2.1]) by mx.target.com with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000"
+    header = (
+        "from mail.example.com (mail.example.com [192.0.2.1]) by mx.target.com "
+        "with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000"
+    )
     parsed = parse_received_header_full(header)
     assert parsed["from_host"] == "mail.example.com"
     assert parsed["from_rdns"] == "mail.example.com [192.0.2.1]"
@@ -137,13 +140,19 @@ def test_parse_received_header_basic():
 
 
 def test_parse_received_header_ipv6():
-    header = "from mail.example.com (mail.example.com [IPv6:2001:db8::1]) by mx.target.com with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000"
+    header = (
+        "from mail.example.com (mail.example.com [IPv6:2001:db8::1]) by mx.target.com "
+        "with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000"
+    )
     parsed = parse_received_header_full(header)
     assert parsed["from_ip"] == "2001:db8::1"
 
 
 def test_parse_received_header_no_parens():
-    header = "from sender.com [198.51.100.1] by mx.target.com with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000"
+    header = (
+        "from sender.com [198.51.100.1] by mx.target.com "
+        "with ESMTPS; Mon, 1 Jan 2024 10:00:00 +0000"
+    )
     parsed = parse_received_header_full(header)
     assert parsed["from_host"] == "sender.com"
     assert parsed["from_ip"] == "198.51.100.1"
@@ -175,13 +184,21 @@ def test_is_trusted_relay():
 
 def test_check_helo_rdns_match():
     # Matching
-    assert check_helo_rdns_match({"from_host": "mail.example.com", "from_rdns": "mail.example.com [192.0.2.1]"}) is True
+    assert check_helo_rdns_match(
+        {"from_host": "mail.example.com", "from_rdns": "mail.example.com [192.0.2.1]"}
+    ) is True
     # Subdomain match
-    assert check_helo_rdns_match({"from_host": "example.com", "from_rdns": "mail.example.com [192.0.2.1]"}) is True
+    assert check_helo_rdns_match(
+        {"from_host": "example.com", "from_rdns": "mail.example.com [192.0.2.1]"}
+    ) is True
     # No match
-    assert check_helo_rdns_match({"from_host": "fake.com", "from_rdns": "real.com [192.0.2.1]"}) is False
+    assert check_helo_rdns_match(
+        {"from_host": "fake.com", "from_rdns": "real.com [192.0.2.1]"}
+    ) is False
     # HELO is IP literal
-    assert check_helo_rdns_match({"from_host": "[192.0.2.1]", "from_rdns": "real.com [192.0.2.1]"}) is False
+    assert check_helo_rdns_match(
+        {"from_host": "[192.0.2.1]", "from_rdns": "real.com [192.0.2.1]"}
+    ) is False
 
 
 def test_analyze_origin_multi_hop():

@@ -2,20 +2,16 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime
-from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
-from fastapi.responses import JSONResponse, PlainTextResponse
-from fastapi import Body, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
+from ..forensics import write_audit_entry
 from ..pipeline import run_pipeline
-from ..schemas import ParsedEmail
-from ..forensics import store_evidence, write_audit_entry
 
 router = APIRouter(prefix="/api", tags=["analyze"])
 
@@ -59,7 +55,10 @@ async def analyze_email(
             # Check for raw_content field in form
             raw_content = form.get("raw_content")
             if raw_content is not None:
-                raw_bytes = (await raw_content.read()) if hasattr(raw_content, 'read') else str(raw_content).encode('utf-8')
+                if hasattr(raw_content, "read"):
+                    raw_bytes = await raw_content.read()
+                else:
+                    raw_bytes = str(raw_content).encode("utf-8")
 
         if raw_bytes is not None:
             # Validate it's text or looks like an email
@@ -137,8 +136,12 @@ async def analyze_email(
             "verdict": result.verdict_result.verdict if result.verdict_result else "unknown",
             "score": result.verdict_result.score if result.verdict_result else 0,
             "confidence": result.verdict_result.confidence if result.verdict_result else 0,
-            "origin_assessment": result.verdict_result.origin_assessment if result.verdict_result else "unknown",
-            "origin_confidence": result.verdict_result.origin_confidence if result.verdict_result else 0,
+            "origin_assessment": (
+                    result.verdict_result.origin_assessment if result.verdict_result else "unknown"
+                ),
+                "origin_confidence": (
+                    result.verdict_result.origin_confidence if result.verdict_result else 0
+                ),
             "reasons": result.verdict_result.reasons if result.verdict_result else [],
             "parsed": result.parsed.model_dump() if result.parsed else None,
             "trace_confidence": result.trace_confidence if hasattr(result, "trace_confidence") else 0.5,
@@ -170,7 +173,11 @@ async def analyze_email(
                 "dmarc_policy": result.auth_result.dmarc_policy,
                 "dmarc_subdomain_policy": result.auth_result.dmarc_subdomain_policy,
                 "dmarc_pct": result.auth_result.dmarc_pct,
-                "details_json": result.auth_result.details_json if hasattr(result.auth_result, "details_json") else None,
+                "details_json": (
+                    result.auth_result.details_json
+                    if hasattr(result.auth_result, "details_json")
+                    else None
+                ),
             }
 
         # Add hop details

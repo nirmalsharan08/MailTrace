@@ -6,8 +6,7 @@ from enum import Enum
 from typing import Any
 
 from ..config import get_settings
-from ..schemas import Signal, Severity
-
+from ..schemas import Severity, Signal
 
 # Severity multipliers for noisy-OR combination
 SEVERITY_MULTIPLIER = {
@@ -206,7 +205,6 @@ def determine_origin_assessment(
         return OriginAssessment.UNKNOWN.value, 0.5
 
     first_hop = public_hops[0]
-    first_ip = first_hop.get('from_ip') or first_hop.get('ip', '')
 
     # Check if first hop is from a trusted relay
     first_by_host = first_hop.get('by_host', '').lower()
@@ -281,7 +279,9 @@ def compute_verdict(
     origin_assessment, origin_conf = determine_origin_assessment(
         auth_result, origin_hops, get_settings().trusted_relays_list
     )
-    auth_pass = getattr(auth_result, 'spf', 'none') == 'pass' or getattr(auth_result, 'dkim', 'none') == 'pass'
+    spf_pass = getattr(auth_result, 'spf', 'none') == 'pass'
+    dkim_pass = getattr(auth_result, 'dkim', 'none') == 'pass'
+    auth_pass = spf_pass or dkim_pass
     confidence = calculate_confidence(signals, origin_conf, auth_pass, errors)
 
     # Determine verdict label
@@ -294,8 +294,10 @@ def compute_verdict(
 
     # Get top 5 reasons
     reasons = []
-    sorted_signals = sorted(signals, key=lambda s: SEVERITY_MULTIPLIER.get(s.severity, 0) * s.weight, reverse=True)
-    for sig in sorted_signals[:5]:
+    sorted_signals = sorted(
+        signals, key=lambda s: SEVERITY_MULTIPLIER.get(s.severity, 0) * s.weight, reverse=True
+    )[:5]
+    for sig in sorted_signals:
         reasons.append(f"{sig.evidence} [{sig.severity}]")
 
     return VerdictResult(

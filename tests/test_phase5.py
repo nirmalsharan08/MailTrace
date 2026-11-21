@@ -1,20 +1,19 @@
 """Phase 5 tests: Content ML classifier + BEC rules."""
+
 import pytest
-from unittest.mock import patch, MagicMock
 
 from backend.app.analyzers.content_ml import (
-    detect_urgency_signals,
-    detect_payment_diversion_signals,
-    detect_gift_card_signals,
-    detect_credential_harvesting_signals,
-    detect_invoice_patterns_signals,
-    detect_exec_impersonation,
-    detect_confidentiality_requests,
-    analyze_content,
     _get_synthetic_data,
+    analyze_content,
+    detect_confidentiality_requests,
+    detect_credential_harvesting_signals,
+    detect_exec_impersonation,
+    detect_gift_card_signals,
+    detect_invoice_patterns_signals,
+    detect_payment_diversion_signals,
+    detect_urgency_signals,
 )
 from backend.app.schemas import Severity
-
 
 # ---------------------------------------------------------------------------
 # Urgency detection tests

@@ -1,19 +1,16 @@
 """GET /api/emails, /api/emails/{id}, /api/emails/{id}/trace endpoints per CLAUDE.md section 9."""
 from __future__ import annotations
 
-import hashlib
-from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import desc, asc
+from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
-from ..models import Email, Hop, AuthResult, AuditLog
 from ..forensics import get_audit_entries, mask_email_address, verify_audit_chain
-from ..graph.builder import build_global_graph
+from ..models import AuthResult, Email, Hop
 
 router = APIRouter(prefix="/api", tags=["cases"])
 
@@ -57,8 +54,12 @@ async def list_emails(
             "sha256": email.sha256,
             "received_at": email.received_at.isoformat() if email.received_at else None,
             "subject": email.subject,
-            "from_display": mask_email_address(email.from_display) if settings.mask_pii else email.from_display,
-            "from_addr": mask_email_address(email.from_addr) if settings.mask_pii else email.from_addr,
+            "from_display": (
+                mask_email_address(email.from_display) if settings.mask_pii else email.from_display
+            ),
+            "from_addr": (
+                mask_email_address(email.from_addr) if settings.mask_pii else email.from_addr
+            ),
             "return_path": email.return_path,
             "reply_to": mask_email_address(email.reply_to) if settings.mask_pii else email.reply_to,
             "message_id": email.message_id,
@@ -158,7 +159,11 @@ async def get_email(
         "auth": auth_data,
         "summary": summary,
         "trace_confidence": summary.get("trace_confidence", 0.5) if isinstance(summary, dict) else 0.5,
-        "origin_assessment": summary.get("origin_assessment", "unknown") if isinstance(summary, dict) else "unknown",
+        "origin_assessment": (
+                summary.get("origin_assessment", "unknown")
+                if isinstance(summary, dict)
+                else "unknown"
+            ),
         "origin_confidence": summary.get("origin_confidence", 0) if isinstance(summary, dict) else 0,
         "reasons": summary.get("reasons", []) if isinstance(summary, dict) else [],
     }

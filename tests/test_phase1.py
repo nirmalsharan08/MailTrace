@@ -1,9 +1,8 @@
 """Phase 1 tests: parser + header forensics using hand-written .eml strings."""
 import pytest
 
-from backend.app.analyzers.parser import parse_eml_bytes
 from backend.app.analyzers.headers import analyze_headers
-
+from backend.app.analyzers.parser import parse_eml_bytes
 
 # ---------------------------------------------------------------------------
 # Test fixtures: hand-written .eml strings
@@ -227,12 +226,12 @@ def test_parse_html_links():
     email = parse_eml_bytes(HTML_LINKS_EML)
     assert email.body_html != ""
     assert len(email.links) >= 3
-    urls = [l["url"] for l in email.links]
+    urls = [lnk["url"] for lnk in email.links]
     assert "http://evil.com/login" in urls
     assert "https://bit.ly/short" in urls
     assert "http://bare.example.com/path" in urls
     # Check shortener flag
-    shortener_links = [l for l in email.links if "shortener" in l["flags"]]
+    shortener_links = [lnk for lnk in email.links if "shortener" in lnk["flags"]]
     assert len(shortener_links) >= 1
 
 

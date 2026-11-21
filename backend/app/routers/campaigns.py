@@ -7,8 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Campaign, Email, IOC, EmailIOC
 from ..graph.builder import build_global_graph
+from ..models import Campaign, Email
 
 router = APIRouter(prefix="/api", tags=["campaigns"])
 
@@ -71,7 +71,6 @@ async def get_campaign(campaign_id: int, db: Session = Depends(get_db)):
         })
 
     # Build mini graph data
-    shared_iocs = []
     all_ips = set()
     all_domains = set()
 
@@ -134,13 +133,15 @@ async def get_campaign(campaign_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/graph", response_model=dict[str, Any])
-async def get_full_graph(campaign: int | None = Query(None, description="Filter by campaign ID"), db: Session = Depends(get_db)):
+async def get_full_graph(
+    campaign: int | None = Query(None, description="Filter by campaign ID"),
+    db: Session = Depends(get_db),
+):
     """
     Get the full IOC graph for all analyzed emails.
 
     Returns Cytoscape.js JSON format with optional campaign filter.
     """
     # Build global graph from database records
-    from ..graph.builder import build_global_graph
 
     return build_global_graph(db, campaign_filter=campaign)

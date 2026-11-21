@@ -7,20 +7,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .config import get_settings
-from .db import SessionLocal, engine
-from .models import Email, Hop, AuthResult, IOC, EmailIOC, Campaign, AuditLog
-from .schemas import ParsedEmail
-from .analyzers.parser import parse_eml_bytes
-from .analyzers.headers import analyze_headers
 from .analyzers.auth import analyze_auth
-from .analyzers.origin import analyze_origin
-from .analyzers.ipintel import get_ip_intel
-from .analyzers.domainintel import analyze_domain_intel
-from .analyzers.urls import analyze_urls_attachments
 from .analyzers.content_ml import analyze_content
+from .analyzers.domainintel import analyze_domain_intel
+from .analyzers.headers import analyze_headers
+from .analyzers.ipintel import get_ip_intel
+from .analyzers.origin import analyze_origin
+from .analyzers.parser import parse_eml_bytes
 from .analyzers.scoring import compute_verdict
+from .analyzers.urls import analyze_urls_attachments
+from .config import get_settings
+from .db import SessionLocal
 from .graph.builder import build_ioc_graph
+from .models import IOC, AuditLog, Campaign, Email, EmailIOC
+from .schemas import ParsedEmail
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +86,7 @@ def run_pipeline(raw_email: bytes, filename: str = "email.eml") -> PipelineResul
 
     # Initialize database tables if needed
     try:
-        from .db import init_db, engine
+        from .db import engine
         from .models import Base
         # Create tables if they don't exist
         Base.metadata.create_all(bind=engine)
@@ -175,7 +175,7 @@ def run_pipeline(raw_email: bytes, filename: str = "email.eml") -> PipelineResul
     # 10. Scoring & verdict
     try:
         # Collect all signals from various analyzers
-        from .schemas import Signal, Severity
+        from .schemas import Severity, Signal
 
         all_signals = []
 
@@ -270,9 +270,8 @@ def run_pipeline(raw_email: bytes, filename: str = "email.eml") -> PipelineResul
         result.verdict_result = compute_verdict([], 0.0, None, [], result.errors)
 
     # 11. Build IOC graph (for API response)
-    graph = None
     try:
-        graph = build_ioc_graph(
+        build_ioc_graph(
             parsed=result.parsed,
             origin_hops=result.origin_hops,
             ip_intel=result.ip_intel,
@@ -308,7 +307,11 @@ def run_pipeline(raw_email: bytes, filename: str = "email.eml") -> PipelineResul
                 session.flush()  # Get the ID
 
                 # Persist IOCs for this email
-                _persist_iocs(session, email.id, result.parsed, result.origin_hops, result.ip_intel, result.url_results, result.domain_intel)
+                _persist_iocs(
+                    session, email.id, result.parsed,
+                    result.origin_hops, result.ip_intel,
+                    result.url_results, result.domain_intel
+                )
 
                 # Check if there's an existing campaign to join
                 from .graph.campaigns import _find_existing_campaign_by_shared_ioc
@@ -392,9 +395,15 @@ def verify_audit_chain() -> dict[str, Any]:
 
     prev_hash = "0" * 64
     for entry in entries:
-        expected_hash = hashlib.sha256(f"{prev_hash}{entry.ts}{entry.actor}{entry.action}{entry.email_id}".encode()).hexdigest()
+        hash_input = f"{prev_hash}{entry.ts}{entry.actor}{entry.action}{entry.email_id}"
+        expected_hash = hashlib.sha256(hash_input.encode()).hexdigest()
         if entry.entry_hash != expected_hash:
-            return {"valid": False, "message": f"Chain broken at entry {entry.id}", "expected": expected_hash, "actual": entry.entry_hash}
+            return {
+                "valid": False,
+                "message": f"Chain broken at entry {entry.id}",
+                "expected": expected_hash,
+                "actual": entry.entry_hash,
+            }
         prev_hash = entry.entry_hash
 
     return {"valid": True, "total_entries": len(entries)}
@@ -473,7 +482,8 @@ def _persist_iocs(
                     evidence = sig.evidence
                     # Look for domain patterns in the evidence
                     import re
-                    domain_match = re.search(r'\b([a-zA-Z0-9](?:[a-zA-Z0-9-]+[a-zA-Z0-9])?\.[a-zA-Z]{2,})\b', evidence)
+                    domain_pattern = r'\b([a-zA-Z0-9](?:[a-zA-Z0-9-]+[a-zA-Z0-9])?\.[a-zA-Z]{2,})\b'
+                    domain_match = re.search(domain_pattern, evidence)
                     if domain_match:
                         ioc_data.append(('domain', domain_match.group(1), 'domain_intel'))
 

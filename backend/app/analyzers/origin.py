@@ -8,9 +8,7 @@ from typing import Any
 
 import tldextract
 
-from ..config import get_settings
 from ..schemas import ParsedEmail
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -128,7 +126,6 @@ def check_helo_rdns_match(parsed: dict[str, Any]) -> bool:
     """Check if HELO matches rDNS or IP."""
     from_host = parsed.get("from_host", "").lower()
     from_rdns = parsed.get("from_rdns", "").lower()
-    from_ip = parsed.get("from_ip", "")
 
     if not from_host:
         return False
@@ -209,7 +206,6 @@ def analyze_origin(email: ParsedEmail) -> dict[str, Any]:
 
     for i in range(len(parsed_hops) - 1, -1, -1):  # newest to oldest
         hop = parsed_hops[i]
-        by_host = hop.get("by_host", "")
 
         if verified:
             # This hop's "by" is trusted - we can trust its "from" claim
@@ -264,7 +260,6 @@ def calculate_trace_confidence(
         return 0.0
 
     base = 0.0
-    total = len(all_hops)
 
     # Each verified hop adds confidence
     for hop in verified_hops:

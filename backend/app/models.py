@@ -1,21 +1,17 @@
 """SQLAlchemy ORM models per CLAUDE.md section 4."""
 from __future__ import annotations
 
-import json
 from datetime import datetime
-from typing import Any
 
 from sqlalchemy import (
-    Column,
-    Integer,
-    String,
-    Float,
-    DateTime,
     JSON,
     Boolean,
-    Text,
+    Column,
+    DateTime,
+    Float,
     ForeignKey,
-    Table,
+    Integer,
+    String,
 )
 from sqlalchemy.orm import declarative_base, relationship
 
