@@ -119,7 +119,10 @@ def save_json(path: str | Path, data: Any) -> None:
 
 
 def load_ip_fixtures(path: str | Path | None = None) -> list[dict[str, Any]]:
-    """Load IP fixtures for offline mode testing. Returns [] on failure."""
+    """Load IP fixtures for offline mode testing. Returns [] on failure.
+
+    Each fixture dict includes an 'ip' key for easy lookup.
+    """
     p = Path(path) if path else Path(__file__).resolve().parent / "data" / "ip_fixtures.json"
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -127,11 +130,13 @@ def load_ip_fixtures(path: str | Path | None = None) -> list[dict[str, Any]]:
             return data
         if isinstance(data, dict):
             if "ips" in data:
-                # Handle both dict format (ips: {...}) and list format
                 ips_data = data["ips"]
                 if isinstance(ips_data, dict):
-                    return list(ips_data.values())  # Convert dict to list of values
+                    # Add IP to each fixture dict so consumers can lookup by ip key
+                    return [{"ip": ip, **info} for ip, info in ips_data.items()]
                 return ips_data
+            # Direct dict format - add 'ip' key to each
+            return [{"ip": k, **v} if isinstance(v, dict) else {"ip": k, "value": v} for k, v in data.items()]
     except Exception:
         pass
     return []

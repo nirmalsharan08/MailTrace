@@ -351,4 +351,5 @@ def compute_verdict(
         origin_assessment=origin_assessment,  # Already a string
         origin_confidence=origin_conf,
         reasons=reasons,
+        signals=signals,  # Store signals for transparency
     )

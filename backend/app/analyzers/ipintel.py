@@ -8,7 +8,7 @@ from typing import Any
 
 import requests
 
-from ..config import get_settings, load_json
+from ..config import get_settings, load_json, load_ip_fixtures
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -265,8 +265,9 @@ def analyze_ip(ip: str) -> dict[str, Any]:
 
     # In offline mode, use fixtures
     if _is_offline_mode():
-        fixtures = load_fixtures()
-        ip_data = fixtures.get("ips", {}).get(ip, {})
+        # Use list-based fixtures with 'ip' key included
+        fixtures = load_ip_fixtures()
+        ip_data = next((f for f in fixtures if f.get("ip") == ip), {})
         if ip_data:
             flags = []
             if ip_data.get("is_tor_exit"):
