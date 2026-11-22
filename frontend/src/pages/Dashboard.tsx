@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
   LineChart, Line, CartesianGrid,
@@ -24,6 +25,7 @@ interface CountryData {
 }
 
 export function DashboardPage() {
+  const navigate = useNavigate();
   const [stats, setStats] = useState<Stats | null>(null);
   const [recentEmails, setRecentEmails] = useState<EmailDetail[]>([]);
   const [loading, setLoading] = useState(true);
@@ -50,7 +52,8 @@ export function DashboardPage() {
 
   const verdictCounts = stats?.verdict_counts || {};
   const totalEmails = stats?.total_emails || 0;
-  const highRisk = verdictCounts.high_risk || 0;
+  // Use hyphenated keys matching backend response (high-risk, likely phishing)
+  const highRisk = verdictCounts["high-risk"] || 0;
   const suspicious = verdictCounts.suspicious || 0;
   const legit = verdictCounts.legitimate || 0;
   const likelyPhishing = verdictCounts["likely phishing"] || 0;
@@ -198,6 +201,43 @@ export function DashboardPage() {
         )}
       </div>
 
+      {/* Quick Actions */}
+      <div className="section">
+        <h3>Quick Actions</h3>
+        <div style={{ display: "flex", gap: "16px", flexWrap: "wrap" }}>
+          <button
+            onClick={() => navigate("/analyze")}
+            style={{
+              padding: "12px 24px",
+              borderRadius: "8px",
+              border: "none",
+              backgroundColor: "var(--accent-blue)",
+              color: "white",
+              cursor: "pointer",
+              fontSize: "14px",
+              fontWeight: 500,
+            }}
+          >
+            📧 Analyze Email
+          </button>
+          <button
+            onClick={() => navigate("/graph")}
+            style={{
+              padding: "12px 24px",
+              borderRadius: "8px",
+              border: "none",
+              backgroundColor: "var(--bg-secondary)",
+              color: "var(--text-primary)",
+              cursor: "pointer",
+              fontSize: "14px",
+              fontWeight: 500,
+            }}
+          >
+            🔍 View Graph Explorer
+          </button>
+        </div>
+      </div>
+
       {/* Recent High-Risk Emails */}
       <div className="section">
         <h3>Recent High-Risk Emails</h3>
@@ -218,7 +258,7 @@ export function DashboardPage() {
                   onClick={() => window.location.href = `#/email/${email.sha256 || email.id}`}
                 >
                   <td>{email.subject}</td>
-                  <td>{email.from_display}</td>
+                  <td>{email.from_display || email.from_addr}</td>
                   <td>
                     <ScoreGauge score={email.risk_score} size={60} />
                   </td>

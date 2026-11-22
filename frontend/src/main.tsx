@@ -12,13 +12,15 @@ import { CampaignsPage } from "./pages/Campaigns";
 import { GraphPage } from "./pages/Graph";
 import { AuditPage } from "./pages/Audit";
 import { ErrorPage } from "./pages/Error";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import "leaflet/dist/leaflet.css";
 import "./styles/global.css";
 
 const router = createHashRouter([
-  { path: "/", element: <DashboardPage /> },
   {
     element: <AppShell />,
     children: [
+      { index: true, path: "", element: <DashboardPage /> },
       { path: "dashboard", element: <DashboardPage /> },
       { path: "analyze", element: <AnalyzePage /> },
       { path: "email/:id", element: <EmailDetailPage /> },
@@ -32,6 +34,8 @@ const router = createHashRouter([
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <RouterProvider router={router} />
+    <ErrorBoundary>
+      <RouterProvider router={router} />
+    </ErrorBoundary>
   </React.StrictMode>,
 );
