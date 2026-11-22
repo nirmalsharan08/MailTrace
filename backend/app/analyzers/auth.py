@@ -10,6 +10,7 @@ import dns.exception
 import dns.resolver
 import spf
 import tldextract
+import dkim
 from dkim import verify as dkim_verify
 
 from ..config import get_settings
@@ -170,19 +171,32 @@ def check_dkim(raw_eml: bytes) -> tuple[str, dict[str, Any]]:
         return "none", {"error": "offline_mode", "skipped": True}
 
     try:
-        # dkim.verify returns (verify_result, signatures)
-        # verify_result: True/False
-        # signatures: list of (d, s, h, b, bh) tuples
-        verify_result, signatures = dkim_verify(raw_eml)
-        if not verify_result or not signatures:
-            return "fail", {"signatures": []}
+        # Use DKIM class for verification
+        # DKIM(message).verify() returns True/False for verification
+        # DKIM(message).domain and .selector give signature details
+        dk = dkim.DKIM(raw_eml)
 
-        # Extract first signature details
-        d, s = signatures[0][0], signatures[0][1]  # domain, selector
+        if not dk.present():
+            return "none", {"signatures_count": 0}
+
+        # Verify the signature (index 0 = first/topmost signature)
+        verify_result = dk.verify()
+
+        # Get signature domain and selector
+        d = dk.domain
+        s = dk.selector
+
+        if not verify_result:
+            return "fail", {
+                "domain": d.decode() if isinstance(d, bytes) else d if d else "",
+                "selector": s.decode() if isinstance(s, bytes) else s if s else "",
+                "signatures_count": 1,
+            }
+
         details = {
-            "domain": d.decode() if isinstance(d, bytes) else d,
-            "selector": s.decode() if isinstance(s, bytes) else s,
-            "signatures_count": len(signatures),
+            "domain": d.decode() if isinstance(d, bytes) else d if d else "",
+            "selector": s.decode() if isinstance(s, bytes) else s if s else "",
+            "signatures_count": 1,
         }
         return "pass", details
     except Exception as e:
@@ -259,7 +273,7 @@ def check_dmarc(from_domain: str) -> tuple[str, dict[str, Any]]:
 
 def get_first_trusted_hop_ip(email: ParsedEmail) -> str | None:
     """Extract IP from the first trusted Received header (newest hop)."""
-    from backend.app.analyzers.headers import parse_received_header
+    from ..analyzers.headers import parse_received_header
 
     for rcv in email.received:
         parsed = parse_received_header(rcv)
@@ -275,42 +289,108 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
 
     # Parse existing Authentication-Results header if present
     auth_header = email.authentication_results
+    trusted_auth = False
     if auth_header:
         res.auth_results_header = auth_header
         res.auth_results_parsed = parse_auth_results_header(auth_header)
+        # Check if authserv_id is in trusted_relays
+        authserv_id = res.auth_results_parsed.get("authserv_id", "").lower()
+        trusted_relays = get_settings().trusted_relays_list
+        # Check both directions: trust in authserv_id OR authserv_id in trust
+        # This handles cases where trusted_relays contains a parent domain
+        if authserv_id and (any(trust in authserv_id for trust in trusted_relays) or any(authserv_id in trust for trust in trusted_relays)):
+            trusted_auth = True
 
     # Get IP for SPF: first trusted hop (newest Received header)
     sender_ip = get_first_trusted_hop_ip(email)
 
-    # Use Return-Path as envelope sender for SPF
-    envelope_sender = email.return_path
+    # Use Return-Path as envelope sender for SPF, fallback to From address
+    envelope_sender = email.return_path if email.return_path else email.from_addr
     helo_domain = ""
     # Extract HELO from first Received header
-    from backend.app.analyzers.headers import parse_received_header
+    from ..analyzers.headers import parse_received_header
     if email.received:
         parsed = parse_received_header(email.received[0])
         helo_domain = parsed.get("from_host", "")
 
     # --- SPF ---
-    spf_result, spf_details = check_spf(sender_ip or "127.0.0.1", envelope_sender, helo_domain)
-    res.spf = spf_result
-    res.spf_domain = envelope_sender.split("@")[-1] if "@" in envelope_sender else ""
-    res.details["spf"] = spf_details
+    # First, check if we have SPF result in Authentication-Results header
+    # Use it regardless of trusted_auth status (for offline mode or when header is present)
+    spf_from_header = None
+    if res.auth_results_parsed and "methods" in res.auth_results_parsed:
+        spf_from_header = res.auth_results_parsed["methods"].get("spf", "").lower()
+
+    if spf_from_header in ("pass", "fail", "softfail", "neutral", "none"):
+        # We have SPF result from header
+        res.spf = spf_from_header
+        res.details["spf"] = {"source": "auth_results_header", "authserv_id": res.auth_results_parsed.get("authserv_id", "")}
+        # Get the domain from smtp.mailfrom if available, otherwise fall back to envelope_sender
+        spf_domain = res.auth_results_parsed.get("smtp_mailfrom", "")
+        if spf_domain:
+            # smtp.mailfrom can be either "user@domain" or just "domain" (some systems normalize)
+            res.spf_domain = spf_domain.split("@")[-1] if "@" in spf_domain else spf_domain
+        elif envelope_sender:
+            res.spf_domain = envelope_sender.split("@")[-1] if "@" in envelope_sender else ""
+        else:
+            res.spf_domain = ""  # Will be empty for legitimate newsletter without Return-Path
+    else:
+        # No SPF result in header, do live check
+        spf_result, spf_details = check_spf(sender_ip or "127.0.0.1", envelope_sender, helo_domain)
+        res.spf = spf_result
+        res.spf_domain = envelope_sender.split("@")[-1] if "@" in envelope_sender else ""
+        res.details["spf"] = spf_details
 
     # --- DKIM ---
-    dkim_result, dkim_details = check_dkim(raw_eml)
-    res.dkim = dkim_result
-    res.dkim_domain = dkim_details.get("domain", "")
-    res.dkim_selector = dkim_details.get("selector", "")
-    res.details["dkim"] = dkim_details
+    # If we have trusted Authentication-Results, use it
+    if trusted_auth and "methods" in res.auth_results_parsed:
+        dkim_from_header = res.auth_results_parsed["methods"].get("dkim", "").lower()
+        if dkim_from_header in ("pass", "fail", "none"):
+            res.dkim = dkim_from_header
+            # Get DKIM domain from header.d if available, otherwise fall back to from domain
+            res.dkim_domain = res.auth_results_parsed.get("header_d", "")
+            if not res.dkim_domain and email.from_addr and "@" in email.from_addr:
+                res.dkim_domain = email.from_addr.split("@")[-1]
+            res.details["dkim"] = {"source": "auth_results_header", "authserv_id": res.auth_results_parsed.get("authserv_id", "")}
+        else:
+            # Fall back to live check
+            dkim_result, dkim_details = check_dkim(raw_eml)
+            res.dkim = dkim_result
+            res.dkim_domain = dkim_details.get("domain", "")
+            res.dkim_selector = dkim_details.get("selector", "")
+            res.details["dkim"] = dkim_details
+    else:
+        # Live check
+        dkim_result, dkim_details = check_dkim(raw_eml)
+        res.dkim = dkim_result
+        res.dkim_domain = dkim_details.get("domain", "")
+        res.dkim_selector = dkim_details.get("selector", "")
+        res.details["dkim"] = dkim_details
 
     # --- DMARC ---
     from_domain = email.from_addr.split("@")[-1] if "@" in email.from_addr else ""
-    dmarc_policy, dmarc_details = check_dmarc(from_domain)
-    res.dmarc_policy = dmarc_policy
-    res.dmarc_subdomain_policy = dmarc_details.get("subdomain_policy", "none")
-    res.dmarc_pct = dmarc_details.get("pct", 100)
-    res.details["dmarc"] = dmarc_details
+    # If trusted auth header has DMARC result, use it
+    if trusted_auth and "methods" in res.auth_results_parsed:
+        dmarc_from_header = res.auth_results_parsed["methods"].get("dmarc", "").lower()
+        if dmarc_from_header in ("pass", "fail", "none"):
+            res.dmarc = dmarc_from_header
+            # Still do DNS lookup for policy details
+            dmarc_policy, dmarc_details = check_dmarc(from_domain)
+            res.dmarc_policy = dmarc_policy
+            res.dmarc_subdomain_policy = dmarc_details.get("subdomain_policy", "none")
+            res.dmarc_pct = dmarc_details.get("pct", 100)
+            res.details["dmarc"] = dmarc_details
+        else:
+            dmarc_policy, dmarc_details = check_dmarc(from_domain)
+            res.dmarc_policy = dmarc_policy
+            res.dmarc_subdomain_policy = dmarc_details.get("subdomain_policy", "none")
+            res.dmarc_pct = dmarc_details.get("pct", 100)
+            res.details["dmarc"] = dmarc_details
+    else:
+        dmarc_policy, dmarc_details = check_dmarc(from_domain)
+        res.dmarc_policy = dmarc_policy
+        res.dmarc_subdomain_policy = dmarc_details.get("subdomain_policy", "none")
+        res.dmarc_pct = dmarc_details.get("pct", 100)
+        res.details["dmarc"] = dmarc_details
 
     # DMARC pass requires SPF pass OR DKIM pass WITH alignment
     # In offline mode, alignment is unknown - skip alignment signals

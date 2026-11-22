@@ -48,6 +48,14 @@ a:hover {
   text-decoration: underline;
 }
 
+/* Fix for Leaflet: prevent global img rules from breaking marker icons */
+.leaflet-container img {
+  max-width: none !important;
+  max-height: none !important;
+  width: auto !important;
+  height: auto !important;
+}
+
 /* App Shell */
 .app-shell {
   display: grid;
@@ -419,6 +427,7 @@ th, td {
   padding: 12px;
   text-align: left;
   border-bottom: 1px solid var(--border-color);
+  vertical-align: middle;
 }
 
 th {
@@ -431,6 +440,13 @@ th {
 
 tbody tr:hover {
   background-color: var(--bg-tertiary);
+}
+
+/* ScoreGauge in table cells */
+.score-gauge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 /* Auth Badges */

@@ -1,5 +1,5 @@
 """Phase 2 tests: authentication (SPF/DKIM/DMARC) with mocked DNS."""
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 import pytest
 
@@ -139,7 +139,9 @@ def test_parse_auth_results_header():
 # ---------------------------------------------------------------------------
 
 @patch("backend.app.analyzers.auth.spf.check2")
-def test_check_spf_pass(mock_check2):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_check_spf_pass(mock_offline, mock_check2):
+    mock_offline.return_value = False
     mock_check2.return_value = ("pass", "SPF Pass")
     result, details = check_spf("192.0.2.1", "alice@example.com", "mail.example.com")
     assert result == "pass"
@@ -148,21 +150,27 @@ def test_check_spf_pass(mock_check2):
 
 
 @patch("backend.app.analyzers.auth.spf.check2")
-def test_check_spf_fail(mock_check2):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_check_spf_fail(mock_offline, mock_check2):
+    mock_offline.return_value = False
     mock_check2.return_value = ("fail", "SPF Fail")
     result, details = check_spf("198.51.100.1", "attacker@evil.com", "attacker.com")
     assert result == "fail"
 
 
 @patch("backend.app.analyzers.auth.spf.check2")
-def test_check_spf_softfail(mock_check2):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_check_spf_softfail(mock_offline, mock_check2):
+    mock_offline.return_value = False
     mock_check2.return_value = ("softfail", "SPF Softfail")
     result, details = check_spf("203.0.113.1", "user@domain.com", "mail.domain.com")
     assert result == "softfail"
 
 
 @patch("backend.app.analyzers.auth.spf.check2")
-def test_check_spf_none(mock_check2):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_check_spf_none(mock_offline, mock_check2):
+    mock_offline.return_value = False
     mock_check2.return_value = ("none", "No SPF Record")
     result, details = check_spf("192.0.2.1", "user@nospf.com", "mail.nospf.com")
     assert result == "none"
@@ -172,28 +180,49 @@ def test_check_spf_none(mock_check2):
 # DKIM tests with mocked dkimpy
 # ---------------------------------------------------------------------------
 
-@patch("backend.app.analyzers.auth.dkim_verify")
-def test_check_dkim_pass(mock_dkim):
-    # Mock: verify_result=True, signatures=[(b'domain', b'selector', ...)]
-    mock_dkim.return_value = (True, [(b"example.com", b"selector1", {}, b"", b"")])
+@patch("backend.app.analyzers.auth.dkim.DKIM")
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_check_dkim_pass(mock_offline, mock_dkim_class):
+    mock_offline.return_value = False
+    # Mock DKIM class
+    mock_dkim = MagicMock()
+    mock_dkim.present.return_value = True
+    mock_dkim.verify.return_value = True
+    mock_dkim.domain = b"example.com"
+    mock_dkim.selector = b"selector1"
+    mock_dkim_class.return_value = mock_dkim
+
     result, details = check_dkim(SIMPLE_EML)
     assert result == "pass"
     assert details["domain"] == "example.com"
     assert details["selector"] == "selector1"
 
 
-@patch("backend.app.analyzers.auth.dkim_verify")
-def test_check_dkim_fail(mock_dkim):
-    mock_dkim.return_value = (False, [])
+@patch("backend.app.analyzers.auth.dkim.DKIM")
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_check_dkim_fail(mock_offline, mock_dkim_class):
+    mock_offline.return_value = False
+    mock_dkim = MagicMock()
+    mock_dkim.present.return_value = True
+    mock_dkim.verify.return_value = False
+    mock_dkim.domain = b"example.com"
+    mock_dkim.selector = b"selector1"
+    mock_dkim_class.return_value = mock_dkim
+
     result, details = check_dkim(SIMPLE_EML)
     assert result == "fail"
 
 
-@patch("backend.app.analyzers.auth.dkim_verify")
-def test_check_dkim_none(mock_dkim):
-    mock_dkim.return_value = (False, [])
+@patch("backend.app.analyzers.auth.dkim.DKIM")
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_check_dkim_none(mock_offline, mock_dkim_class):
+    mock_offline.return_value = False
+    mock_dkim = MagicMock()
+    mock_dkim.present.return_value = False
+    mock_dkim_class.return_value = mock_dkim
+
     result, details = check_dkim(MISSING_HEADERS_EML)
-    assert result == "fail"  # no signature = fail
+    assert result == "none"  # no signature = none
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +230,9 @@ def test_check_dkim_none(mock_dkim):
 # ---------------------------------------------------------------------------
 
 @patch("backend.app.analyzers.auth.dns_txt_cached")
-def test_check_dmarc_pass_policy(mock_txt):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_check_dmarc_pass_policy(mock_offline, mock_txt):
+    mock_offline.return_value = False
     mock_txt.return_value = ['v=DMARC1; p=reject; sp=quarantine; pct=100']
     result, details = check_dmarc("example.com")
     assert result == "reject"
@@ -210,7 +241,9 @@ def test_check_dmarc_pass_policy(mock_txt):
 
 
 @patch("backend.app.analyzers.auth.dns_txt_cached")
-def test_check_dmarc_none_policy(mock_txt):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_check_dmarc_none_policy(mock_offline, mock_txt):
+    mock_offline.return_value = False
     mock_txt.return_value = ['v=DMARC1; p=none']
     result, details = check_dmarc("example.com")
     assert result == "none"
@@ -218,7 +251,9 @@ def test_check_dmarc_none_policy(mock_txt):
 
 
 @patch("backend.app.analyzers.auth.dns_txt_cached")
-def test_check_dmarc_no_record(mock_txt):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_check_dmarc_no_record(mock_offline, mock_txt):
+    mock_offline.return_value = False
     mock_txt.return_value = []
     result, details = check_dmarc("nodmarc.com")
     assert result == "none"
@@ -230,12 +265,21 @@ def test_check_dmarc_no_record(mock_txt):
 # ---------------------------------------------------------------------------
 
 @patch("backend.app.analyzers.auth.spf.check2")
-@patch("backend.app.analyzers.auth.dkim_verify")
+@patch("backend.app.analyzers.auth.dkim.DKIM")
 @patch("backend.app.analyzers.auth.dns_txt_cached")
-def test_analyze_auth_spf_pass_dkim_pass_dmarc_pass(mock_txt, mock_dkim, mock_spf):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_analyze_auth_spf_pass_dkim_pass_dmarc_pass(mock_offline, mock_txt, mock_dkim_class, mock_spf):
     """SPF pass + DKIM pass + DMARC pass -> all aligned"""
+    mock_offline.return_value = False
     mock_spf.return_value = ("pass", "SPF Pass")
-    mock_dkim.return_value = (True, [(b"example.com", b"selector1", {}, b"", b"")])
+
+    mock_dkim = MagicMock()
+    mock_dkim.present.return_value = True
+    mock_dkim.verify.return_value = True
+    mock_dkim.domain = b"example.com"
+    mock_dkim.selector = b"selector1"
+    mock_dkim_class.return_value = mock_dkim
+
     mock_txt.return_value = ['v=DMARC1; p=reject']
 
     email = parse_eml_bytes(SIMPLE_EML)
@@ -250,12 +294,21 @@ def test_analyze_auth_spf_pass_dkim_pass_dmarc_pass(mock_txt, mock_dkim, mock_sp
 
 
 @patch("backend.app.analyzers.auth.spf.check2")
-@patch("backend.app.analyzers.auth.dkim_verify")
+@patch("backend.app.analyzers.auth.dkim.DKIM")
 @patch("backend.app.analyzers.auth.dns_txt_cached")
-def test_analyze_auth_spf_fail_dkim_fail_dmarc_fail(mock_txt, mock_dkim, mock_spf):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_analyze_auth_spf_fail_dkim_fail_dmarc_fail(mock_offline, mock_txt, mock_dkim_class, mock_spf):
     """SPF fail + DKIM fail + DMARC reject -> fail"""
+    mock_offline.return_value = False
     mock_spf.return_value = ("fail", "SPF Fail")
-    mock_dkim.return_value = (False, [])
+
+    mock_dkim = MagicMock()
+    mock_dkim.present.return_value = True
+    mock_dkim.verify.return_value = False
+    mock_dkim.domain = b"evil.com"
+    mock_dkim.selector = b"selector1"
+    mock_dkim_class.return_value = mock_dkim
+
     mock_txt.return_value = ['v=DMARC1; p=reject']
 
     email = parse_eml_bytes(SPOOFED_EML)
@@ -269,12 +322,21 @@ def test_analyze_auth_spf_fail_dkim_fail_dmarc_fail(mock_txt, mock_dkim, mock_sp
 
 
 @patch("backend.app.analyzers.auth.spf.check2")
-@patch("backend.app.analyzers.auth.dkim_verify")
+@patch("backend.app.analyzers.auth.dkim.DKIM")
 @patch("backend.app.analyzers.auth.dns_txt_cached")
-def test_analyze_auth_spf_pass_misaligned(mock_txt, mock_dkim, mock_spf):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_analyze_auth_spf_pass_misaligned(mock_offline, mock_txt, mock_dkim_class, mock_spf):
     """SPF pass but misaligned (different domain) -> dmarc fail if policy=reject"""
+    mock_offline.return_value = False
     mock_spf.return_value = ("pass", "SPF Pass")
-    mock_dkim.return_value = (False, [])
+
+    mock_dkim = MagicMock()
+    mock_dkim.present.return_value = True
+    mock_dkim.verify.return_value = False
+    mock_dkim.domain = b"evil.com"
+    mock_dkim.selector = b"selector1"
+    mock_dkim_class.return_value = mock_dkim
+
     mock_txt.return_value = ['v=DMARC1; p=reject']
 
     # From: company.com, Return-Path: evil.com but SPF passes for evil.com
@@ -287,12 +349,21 @@ def test_analyze_auth_spf_pass_misaligned(mock_txt, mock_dkim, mock_spf):
 
 
 @patch("backend.app.analyzers.auth.spf.check2")
-@patch("backend.app.analyzers.auth.dkim_verify")
+@patch("backend.app.analyzers.auth.dkim.DKIM")
 @patch("backend.app.analyzers.auth.dns_txt_cached")
-def test_analyze_auth_dkim_aligned_saves_dmarc(mock_txt, mock_dkim, mock_spf):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_analyze_auth_dkim_aligned_saves_dmarc(mock_offline, mock_txt, mock_dkim_class, mock_spf):
     """DKIM aligned pass saves DMARC even if SPF fails"""
+    mock_offline.return_value = False
     mock_spf.return_value = ("fail", "SPF Fail")
-    mock_dkim.return_value = (True, [(b"company.com", b"selector1", {}, b"", b"")])
+
+    mock_dkim = MagicMock()
+    mock_dkim.present.return_value = True
+    mock_dkim.verify.return_value = True
+    mock_dkim.domain = b"company.com"
+    mock_dkim.selector = b"selector1"
+    mock_dkim_class.return_value = mock_dkim
+
     mock_txt.return_value = ['v=DMARC1; p=reject']
 
     email = parse_eml_bytes(SPOOFED_EML)
@@ -309,36 +380,40 @@ def test_analyze_auth_dkim_aligned_saves_dmarc(mock_txt, mock_dkim, mock_spf):
 
 
 @patch("backend.app.analyzers.auth.spf.check2")
-@patch("backend.app.analyzers.auth.dkim_verify")
+@patch("backend.app.analyzers.auth.dkim.DKIM")
 @patch("backend.app.analyzers.auth.dns_txt_cached")
-def test_analyze_auth_offline_mode(mock_txt, mock_dkim, mock_spf):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_analyze_auth_offline_mode(mock_offline, mock_txt, mock_dkim_class, mock_spf):
     """OFFLINE_MODE should skip network calls"""
-    from backend.app.config import get_settings
-    settings = get_settings()
-    old_offline = settings.offline_mode
-    settings.offline_mode = True
+    mock_offline.return_value = True
 
-    try:
-        email = parse_eml_bytes(SIMPLE_EML)
-        res = analyze_auth(email, SIMPLE_EML)
+    email = parse_eml_bytes(SIMPLE_EML)
+    res = analyze_auth(email, SIMPLE_EML)
 
-        assert res.spf == "none"
-        assert res.dkim == "none"
-        assert res.dmarc == "none"
-        has_offline = ("offline_mode" in e for e in res.errors)
-        has_offline_details = any("offline_mode" in str(d) for d in res.details.values())
-        assert has_offline or has_offline_details
-    finally:
-        settings.offline_mode = old_offline
+    assert res.spf == "none"
+    assert res.dkim == "none"
+    assert res.dmarc == "none"
+    has_offline = ("offline_mode" in e for e in res.errors)
+    has_offline_details = any("offline_mode" in str(d) for d in res.details.values())
+    assert has_offline or has_offline_details
 
 
 @patch("backend.app.analyzers.auth.spf.check2")
-@patch("backend.app.analyzers.auth.dkim_verify")
+@patch("backend.app.analyzers.auth.dkim.DKIM")
 @patch("backend.app.analyzers.auth.dns_txt_cached")
-def test_analyze_auth_parses_existing_auth_results(mock_txt, mock_dkim, mock_spf):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_analyze_auth_parses_existing_auth_results(mock_offline, mock_txt, mock_dkim_class, mock_spf):
     """Should parse existing Authentication-Results header"""
+    mock_offline.return_value = False
     mock_spf.return_value = ("pass", "SPF Pass")
-    mock_dkim.return_value = (True, [(b"example.com", b"s1", {}, b"", b"")])
+
+    mock_dkim = MagicMock()
+    mock_dkim.present.return_value = True
+    mock_dkim.verify.return_value = True
+    mock_dkim.domain = b"example.com"
+    mock_dkim.selector = b"s1"
+    mock_dkim_class.return_value = mock_dkim
+
     mock_txt.return_value = ['v=DMARC1; p=reject']
 
     email = parse_eml_bytes(AUTH_RESULTS_EML)
@@ -355,11 +430,20 @@ def test_analyze_auth_parses_existing_auth_results(mock_txt, mock_dkim, mock_spf
 # ---------------------------------------------------------------------------
 
 @patch("backend.app.analyzers.auth.spf.check2")
-@patch("backend.app.analyzers.auth.dkim_verify")
+@patch("backend.app.analyzers.auth.dkim.DKIM")
 @patch("backend.app.analyzers.auth.dns_txt_cached")
-def test_signals_spf_fail(mock_txt, mock_dkim, mock_spf):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_signals_spf_fail(mock_offline, mock_txt, mock_dkim_class, mock_spf):
+    mock_offline.return_value = False
     mock_spf.return_value = ("fail", "SPF Fail")
-    mock_dkim.return_value = (False, [])
+
+    mock_dkim = MagicMock()
+    mock_dkim.present.return_value = True
+    mock_dkim.verify.return_value = False
+    mock_dkim.domain = b"evil.com"
+    mock_dkim.selector = b"selector1"
+    mock_dkim_class.return_value = mock_dkim
+
     mock_txt.return_value = ['v=DMARC1; p=none']
 
     email = parse_eml_bytes(SPOOFED_EML)
@@ -371,11 +455,20 @@ def test_signals_spf_fail(mock_txt, mock_dkim, mock_spf):
 
 
 @patch("backend.app.analyzers.auth.spf.check2")
-@patch("backend.app.analyzers.auth.dkim_verify")
+@patch("backend.app.analyzers.auth.dkim.DKIM")
 @patch("backend.app.analyzers.auth.dns_txt_cached")
-def test_signals_dkim_fail(mock_txt, mock_dkim, mock_spf):
+@patch("backend.app.analyzers.auth._is_offline_mode")
+def test_signals_dkim_fail(mock_offline, mock_txt, mock_dkim_class, mock_spf):
+    mock_offline.return_value = False
     mock_spf.return_value = ("pass", "SPF Pass")
-    mock_dkim.return_value = (False, [])
+
+    mock_dkim = MagicMock()
+    mock_dkim.present.return_value = True
+    mock_dkim.verify.return_value = False
+    mock_dkim.domain = b"example.com"
+    mock_dkim.selector = b"selector1"
+    mock_dkim_class.return_value = mock_dkim
+
     mock_txt.return_value = ['v=DMARC1; p=none']
 
     email = parse_eml_bytes(SIMPLE_EML)

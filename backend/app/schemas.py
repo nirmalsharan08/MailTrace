@@ -33,6 +33,7 @@ class Signal(BaseModel):
     weight: float
     evidence: str
     category: str = "general"
+    signal_reduction: float | None = None  # If > 0, reduces overall risk score (negative signal)
 
 
 class AnalyzerResult(BaseModel):
@@ -51,8 +52,9 @@ class AnalyzerResult(BaseModel):
         weight: float,
         evidence: str,
         category: str = "general",
+        signal_reduction: float | None = None,
     ) -> Signal:
-        s = Signal(name=name, severity=severity, weight=weight, evidence=evidence, category=category)
+        s = Signal(name=name, severity=severity, weight=weight, evidence=evidence, category=category, signal_reduction=signal_reduction)
         self.signals.append(s)
         return s
 

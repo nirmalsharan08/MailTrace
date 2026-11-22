@@ -4,7 +4,7 @@ Subject: URGENT: Verify Your HDFC Account Immediately!
 Message-ID: <phish-hdfc-2024@fake.com>
 Date: Mon, 19 Nov 2024 10:15:00 +0000
 Received: from mail.hdfc-secure-login.com (mail.hdfc-secure-login.com [198.51.100.50])
-    by mx.example.com (Postfix) with ESMTP
+    by mx.example.com (Postfix) with ESMTP id IJKL9012
     for <victim@customer.com>; Mon, 19 Nov 2024 10:15:05 +0000
 X-Mailer: PHPMailer/5.2.27
 
@@ -22,7 +22,8 @@ This is a limited time offer and you must act within 24 hours.
 
 Thank you for choosing HDFC Bank.
 
-Note: This email may contain confidential information. If you received this email by mistake, please notify us immediately.
+Note: This email may contain confidential information. If you
+received this email by mistake, please notify us immediately.
 
 Sincerely,
 HDFC Bank Security Team

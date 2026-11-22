@@ -339,13 +339,24 @@ def analyze_content(subject: str, body_text: str, body_html: str,
     # Build bec_patterns list for UI
     res.bec_patterns = [{"type": s.name, "evidence": s.evidence} for s in all_bec_signals]
 
-    # Add ML probability signal if phishing detected
-    if ml_result == "phishing" or res.probabilities.get("phishing", 0) > 0.5:
-        phishing_prob = res.probabilities.get("phishing", 0.5)
+    # Add ML probability signal if phishing detected (threshold: 0.60 for signal, 0.80+ for high severity)
+    # Handle numpy string keys in probabilities dict
+    probs = res.probabilities
+    phishing_key = next((k for k in probs.keys() if str(k) == "phishing"), None)
+    phishing_prob = float(probs.get(phishing_key, 0.0)) if phishing_key else 0.0
+    if ml_result == "phishing" or phishing_prob > 0.60:
+        # Determine severity based on probability
+        if phishing_prob >= 0.80:
+            severity = Severity.high
+        elif phishing_prob >= 0.70:
+            severity = Severity.med
+        else:
+            severity = Severity.low
+
         res.add_signal(
             name="ml_phishing_probability",
-            severity=Severity.high,
-            weight=0.9 * phishing_prob,
+            severity=severity,
+            weight=min(0.9, phishing_prob),  # Cap weight at 0.9
             evidence=f"ML model detected phishing with probability {phishing_prob:.2f}",
             category="ml",
         )

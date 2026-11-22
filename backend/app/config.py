@@ -116,3 +116,22 @@ def save_json(path: str | Path, data: Any) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
+
+
+def load_ip_fixtures(path: str | Path | None = None) -> list[dict[str, Any]]:
+    """Load IP fixtures for offline mode testing. Returns [] on failure."""
+    p = Path(path) if path else Path(__file__).resolve().parent / "data" / "ip_fixtures.json"
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            if "ips" in data:
+                # Handle both dict format (ips: {...}) and list format
+                ips_data = data["ips"]
+                if isinstance(ips_data, dict):
+                    return list(ips_data.values())  # Convert dict to list of values
+                return ips_data
+    except Exception:
+        pass
+    return []

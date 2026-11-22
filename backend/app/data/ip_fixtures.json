@@ -1,0 +1,178 @@
+{
+  "ips": {
+    "192.0.2.10": {
+      "country": "United States",
+      "region": "California",
+      "city": "San Francisco",
+      "lat": 37.7749,
+      "lon": -122.4194,
+      "asn": "AS12345",
+      "asn_org": "Mandrill (Mailchimp)",
+      "asn_keywords": ["mandrill", "mailchimp", "newsletter", "esp"],
+      "is_tor_exit": false,
+      "is_vpn_proxy": false,
+      "is_cloud": false
+    },
+    "192.0.2.20": {
+      "country": "United States",
+      "region": "Virginia",
+      "city": "Ashburn",
+      "lat": 39.0438,
+      "lon": -77.4874,
+      "asn": "AS44444",
+      "asn_org": "Amazon Technologies Inc.",
+      "asn_keywords": ["amazon", "aws", "amazonaws", "cloud"],
+      "is_tor_exit": false,
+      "is_vpn_proxy": false,
+      "is_cloud": true
+    },
+    "192.0.2.100": {
+      "country": "United States",
+      "region": "New York",
+      "city": "New York",
+      "lat": 40.7128,
+      "lon": -74.0060,
+      "asn": "AS55555",
+      "asn_org": "Pepipost Netcore Group",
+      "asn_keywords": ["pepipost", "netcore", "netcoremail", "esp"],
+      "is_tor_exit": false,
+      "is_vpn_proxy": false,
+      "is_cloud": false
+    },
+    "198.51.100.1": {
+      "country": "Russia",
+      "region": "Moscow",
+      "city": "Moscow",
+      "lat": 55.7558,
+      "lon": 37.6173,
+      "asn": "AS11111",
+      "asn_org": "Some VPS Provider",
+      "asn_keywords": [],
+      "is_tor_exit": true,
+      "is_vpn_proxy": true,
+      "is_cloud": false
+    },
+    "198.51.100.50": {
+      "country": "India",
+      "region": "Maharashtra",
+      "city": "Mumbai",
+      "lat": 19.0760,
+      "lon": 72.8777,
+      "asn": "AS22222",
+      "asn_org": "HDFC Secure Services",
+      "asn_keywords": [],
+      "is_tor_exit": false,
+      "is_vpn_proxy": false,
+      "is_cloud": false
+    },
+    "198.51.100.75": {
+      "country": "Germany",
+      "region": "Hamburg",
+      "city": "Hamburg",
+      "lat": 53.5511,
+      "lon": 9.9937,
+      "asn": "AS33333",
+      "asn_org": "DigitalOcean LLC",
+      "asn_keywords": ["digitalocean", "cloud"],
+      "is_tor_exit": false,
+      "is_vpn_proxy": false,
+      "is_cloud": true
+    },
+    "198.51.100.100": {
+      "country": "United States",
+      "region": "Virginia",
+      "city": "Ashburn",
+      "lat": 39.0438,
+      "lon": -77.4874,
+      "asn": "AS44444",
+      "asn_org": "Amazon Technologies Inc.",
+      "asn_keywords": ["amazon", "aws", "amazonaws", "cloud"],
+      "is_tor_exit": false,
+      "is_vpn_proxy": false,
+      "is_cloud": true
+    },
+    "203.0.113.50": {
+      "country": "Netherlands",
+      "region": "North Holland",
+      "city": "Amsterdam",
+      "lat": 52.3676,
+      "lon": 4.9041,
+      "asn": "AS66666",
+      "asn_org": "Cloudflare Inc.",
+      "asn_keywords": ["cloudflare", "cdn", "cloud"],
+      "is_tor_exit": false,
+      "is_vpn_proxy": false,
+      "is_cloud": true
+    },
+    "203.0.113.100": {
+      "country": "Japan",
+      "region": "Tokyo",
+      "city": "Tokyo",
+      "lat": 35.6762,
+      "lon": 139.6503,
+      "asn": "AS77777",
+      "asn_org": "NEC Corporation",
+      "asn_keywords": [],
+      "is_tor_exit": true,
+      "is_vpn_proxy": false,
+      "is_cloud": false
+    },
+    "203.0.113.51": {
+      "country": "Canada",
+      "region": "Ontario",
+      "city": "Toronto",
+      "lat": 43.6532,
+      "lon": -79.3832,
+      "asn": "AS88888",
+      "asn_org": "Rogers Communications",
+      "asn_keywords": [],
+      "is_tor_exit": false,
+      "is_vpn_proxy": false,
+      "is_cloud": false
+    }
+  },
+  "domains": {
+    "hdfc-secure-login.com": {
+      "creation_date": "2024-10-20",
+      "registrar": "Privacy Protect LLC",
+      "age_days": 30,
+      "is_suspicious": true
+    },
+    "service-update.net": {
+      "creation_date": "2024-11-10",
+      "registrar": "Fasthosts Inc",
+      "age_days": 9,
+      "is_suspicious": true
+    },
+    "billing-global.com": {
+      "creation_date": "2022-03-15",
+      "registrar": "GoDaddy.com",
+      "age_days": 1030,
+      "is_suspicious": false
+    },
+    "techdaily.com": {
+      "creation_date": "2018-05-01",
+      "registrar": "Namecheap",
+      "age_days": 2300,
+      "is_suspicious": false
+    },
+    "ourcompany.com": {
+      "creation_date": "2015-01-15",
+      "registrar": "Internal",
+      "age_days": 3500,
+      "is_suspicious": false
+    },
+    "amazon-verify-account.com": {
+      "creation_date": "2024-11-05",
+      "registrar": "Namecheap",
+      "age_days": 14,
+      "is_suspicious": true
+    },
+    "tornode.onion": {
+      "creation_date": "N/A",
+      "registrar": "N/A",
+      "is_suspicious": true,
+      "note": "Onion domain - Tor hidden service"
+    }
+  }
+}

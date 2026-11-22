@@ -28,7 +28,7 @@ export function VerdictBadge({ verdict, score, confidence }: VerdictBadgeProps) 
         <span className="verdict-color" style={{ backgroundColor: color }} />
       </div>
       <div className="verdict-details">
-        <span className="verdict-score">Score: {score}%</span>
+        <span className="verdict-score">Score: {Math.round(score)}%</span>
         <span className="verdict-confidence">Confidence: {Math.round(confidence * 100)}%</span>
       </div>
     </div>

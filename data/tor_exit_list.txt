@@ -1,3 +1,1 @@
-# Tor exit list for offline mode
 198.51.100.1
-

@@ -1,16 +1,22 @@
-From: "Privacy Mailer" <mailer@tornode.onion>
-To: target@victim.com
-Subject: Confidential Document
-Message-ID: <tor-msg-2024@onion>
-Date: Mon, 19 Nov 2024 14:00:00 +0000
-Received: from unknown ([203.0.113.100]) by mail.server.com; Mon, 19 Nov 2024 14:00:05 +0000
-Received: from 203.0.113.100 (unknown [203.0.113.100])
-    by mx.example.com with SMTP
-    id = ABCD1234
-    for <target@victim.com>; Mon, 19 Nov 2024 14:00:10 +0000
+From: "Dark Web Market" <deals@tornode.onion>
+To: buyer@marketplace.com
+Subject: Exclusive Offer - Bitcoin Only
+Message-ID: <tor-dark-deal@anonym.onion>
+Date: Mon, 19 Nov 2024 06:00:00 +0000
+Received: from tornode.onion (tor-exit-203-0-113-100.example [203.0.113.100])
+    by mx.example.com (Postfix) with ESMTP id YZAB9012
+    for <buyer@marketplace.com>; Mon, 19 Nov 2024 06:00:30 +0000
+Received: from unknown (unknown [203.0.113.100])
+    by tornode.onion (Postfix) with ESMTP
+    for <buyer@marketplace.com>; Mon, 19 Nov 2024 06:00:00 +0000
 
-Confidential document attached for your review.
+Premium product available:
+- Brand X Item (Batch 4567)
+- Price: 0.5 BTC
 
-The contents are marked as strictly confidential. Do not distribute.
+Contact: @darkbuyer on Torchat
 
---Privacy Team
+Limited stock available.
+
+---
+DISCLAIMER: This is an automated message.

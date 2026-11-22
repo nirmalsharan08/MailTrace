@@ -165,15 +165,68 @@ def test_determine_origin_assessment_unknown():
 
 
 def test_determine_origin_assessment_compromised():
-    """Test origin assessment with SPF pass (compromised account)."""
+    """Test origin assessment with SPF pass AND risk_score >= 50 (compromised account)."""
     auth_result = MagicMock()
     auth_result.spf = "pass"
     auth_result.dkim = "pass"
 
     hops = [{"from_ip": "1.2.3.4", "is_private": False, "is_trusted": True}]
 
-    assessment, conf = determine_origin_assessment(auth_result, hops, [])
+    # Now requires risk_score >= 50 for compromised_account
+    assessment, conf = determine_origin_assessment(auth_result, hops, [], risk_score=60.0)
     assert assessment == "compromised_account"
+
+
+def test_determine_origin_assessment_not_compromised_low_score():
+    """Test origin assessment with SPF pass but low risk score (NOT compromised account)."""
+    auth_result = MagicMock()
+    auth_result.spf = "pass"
+    auth_result.dkim = "pass"
+
+    hops = [{"from_ip": "1.2.3.4", "is_private": False, "is_trusted": True}]
+
+    # Low risk score should NOT be compromised_account
+    assessment, conf = determine_origin_assessment(auth_result, hops, [], risk_score=10.0)
+    assert assessment != "compromised_account"
+    assert assessment in ["direct_actor_infrastructure", "unknown"]
+
+
+def test_determine_origin_assessment_compromised_confidence_cap():
+    """Test origin assessment confidence is capped at 0.85 for compromised_account."""
+    auth_result = MagicMock()
+    auth_result.spf = "pass"
+    auth_result.dkim = "pass"
+
+    hops = [{"from_ip": "1.2.3.4", "is_private": False, "is_trusted": True}]
+
+    assessment, conf = determine_origin_assessment(auth_result, hops, [], risk_score=60.0)
+    assert assessment == "compromised_account"
+    assert conf <= 0.85
+
+
+def test_determine_origin_assessment_spoofed_domain():
+    """Test origin assessment with SPF/DKIM fail and DMARC fail."""
+    auth_result = MagicMock()
+    auth_result.spf = "fail"
+    auth_result.dkim = "fail"
+    auth_result.dmarc = "fail"
+
+    hops = [{"from_ip": "1.2.3.4", "is_private": False, "is_trusted": False}]
+
+    assessment, conf = determine_origin_assessment(auth_result, hops, [])
+    assert assessment == "spoofed_domain"
+
+
+def test_determine_origin_assessment_anonymized_infrastructure():
+    """Test origin assessment with Tor/VPN at origin."""
+    auth_result = MagicMock()
+    auth_result.spf = "pass"
+    auth_result.dkim = "pass"
+
+    hops = [{"from_ip": "1.2.3.4", "is_private": False, "is_trusted": False, "is_tor_exit": True}]
+
+    assessment, conf = determine_origin_assessment(auth_result, hops, [])
+    assert assessment == "anonymized_infrastructure"
 
 
 # ---------------------------------------------------------------------------

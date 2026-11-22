@@ -55,15 +55,23 @@ def calculate_risk_score(signals: list[Signal], ml_phish_prob: float = 0.0) -> f
     risk = 1 - Π(1 - w_i * s_i)
     where w_i is signal weight and s_i is severity multiplier.
 
+    Positive signals increase risk. Signals with signal_reduction > 0
+    decrease the overall risk.
+
     Then blend with ML probability:
     final = 0.6 * rules_risk + 0.4 * ml_phish_prob
     """
     if not signals and ml_phish_prob == 0.0:
         return 0.0
 
-    # Noisy-OR combination
+    # Separate positive signals from negative (reduction) signals
+    # Handle None explicitly (None means no reduction)
+    positive_signals = [s for s in signals if not hasattr(s, 'signal_reduction') or s.signal_reduction is None or s.signal_reduction <= 0]
+    reduction_signals = [s for s in signals if hasattr(s, 'signal_reduction') and s.signal_reduction is not None and s.signal_reduction > 0]
+
+    # Noisy-OR combination for positive signals
     product = 1.0
-    for sig in signals:
+    for sig in positive_signals:
         severity_mult = SEVERITY_MULTIPLIER.get(sig.severity, 0.0)
         contribution = sig.weight * severity_mult
         # Clamp contribution to [0, 1]
@@ -71,6 +79,14 @@ def calculate_risk_score(signals: list[Signal], ml_phish_prob: float = 0.0) -> f
         product *= (1.0 - contribution)
 
     rules_risk = 1.0 - product
+
+    # Apply reduction signals (subtract from risk)
+    total_reduction = 0.0
+    for sig in reduction_signals:
+        reduction = sig.weight * sig.signal_reduction  # signal_reduction is a fraction of weight
+        total_reduction = min(0.5, total_reduction + reduction)  # Cap total reduction at 50%
+
+    rules_risk = max(0.0, rules_risk - total_reduction)
 
     # Get weights from settings
     settings = get_settings()
@@ -180,11 +196,21 @@ def determine_origin_assessment(
     auth_result: Any,
     origin_hops: list[dict],
     trusted_relays: list[str],
+    risk_score: float = 0.0,
+    reply_to_domain: str = "",
+    from_domain: str = "",
 ) -> tuple[str, float]:
     """
     Determine origin assessment and confidence.
 
     Returns (origin_assessment, confidence).
+
+    Logic:
+    - compromised_account: only when auth passes (SPF/DKIM pass) AND risk_score >= 50
+    - spoofed_domain: auth fails (SPF/DKIM fail) and DMARC fail/quarantine
+    - anonymized_infrastructure: Tor/VPN/proxy at origin
+    - direct_actor_infrastructure: trusted internal relay, cloud with auth pass, or private IP
+    - unknown: ambiguous cases
     """
     if not origin_hops:
         return OriginAssessment.UNKNOWN.value, 0.3
@@ -193,6 +219,7 @@ def determine_origin_assessment(
     spf_pass = getattr(auth_result, 'spf', 'none') == 'pass' if auth_result else False
     dkim_pass = getattr(auth_result, 'dkim', 'none') == 'pass' if auth_result else False
     dmarc_result = getattr(auth_result, 'dmarc', 'none') if auth_result else 'none'
+    auth_pass = spf_pass or dkim_pass
 
     # Get first public hop (handle both 'ip' and 'from_ip' keys)
     public_hops = []
@@ -210,9 +237,9 @@ def determine_origin_assessment(
     first_by_host = first_hop.get('by_host', '').lower()
     first_from_host = first_hop.get('from_host', '').lower()
 
-    # Check for anonymized infrastructure (Tor, VPN, proxy)
+    # Check for anonymized infrastructure (Tor, VPN, proxy) - highest priority
     if first_hop.get('is_tor_exit', False) or first_hop.get('is_vpn_proxy', False):
-        return OriginAssessment.ANONYMIZED_INFRASTRUCTURE.value, 0.6
+        return OriginAssessment.ANONYMIZED_INFRASTRUCTURE.value, 0.8
 
     # Check if the hop appears to be from a trusted internal relay
     # Internal emails often go through internal relays that may not be in trusted_relays_list
@@ -224,12 +251,12 @@ def determine_origin_assessment(
     )
 
     # For internal emails with SPF/DKIM pass, this is a normal internal send
-    if (spf_pass or dkim_pass) and (is_internal_relay or is_internal_sending):
+    if auth_pass and (is_internal_relay or is_internal_sending):
         return OriginAssessment.DIRECT_ACTOR_INFRASTRUCTURE.value, 0.9
 
     # Cloud hosting but with authentication pass - could be legitimate
     # (e.g., internal mail server in the cloud)
-    if first_hop.get('is_cloud', False) and (spf_pass or dkim_pass):
+    if first_hop.get('is_cloud', False) and auth_pass:
         return OriginAssessment.DIRECT_ACTOR_INFRASTRUCTURE.value, 0.7
 
     # For internal domains without auth, or with passing auth
@@ -238,9 +265,10 @@ def determine_origin_assessment(
         # Private IP from unknown relay - could be internal
         return OriginAssessment.DIRECT_ACTOR_INFRASTRUCTURE.value, 0.6
 
-    # SPF/DKIM pass but Reply-To differs - could be forwarding or compromise
-    if spf_pass or dkim_pass:
-        return OriginAssessment.COMPROMISED_ACCOUNT.value, 0.8
+    # Compromised account: ONLY when auth passes AND risk_score >= 50
+    # Reply-To on related domain is NOT a signal for compromised account
+    if auth_pass and risk_score >= 50:
+        return OriginAssessment.COMPROMISED_ACCOUNT.value, min(0.85, 0.7 + (risk_score / 1000))
 
     # SPF fail and/or DMARC fail/quarantine suggests spoofed domain
     if not spf_pass and not dkim_pass:
@@ -262,22 +290,38 @@ def _is_private_ip(ip: str) -> bool:
     return any(ip.startswith(p) for p in private_prefixes) or ip == '::1'
 
 
+def _deduplicate_signals(signals: list[Signal]) -> list[Signal]:
+    """Deduplicate signals by (name, evidence) key, keeping highest weight."""
+    seen: dict[tuple, Signal] = {}
+    for sig in signals:
+        key = (sig.name, sig.evidence)
+        if key not in seen or sig.weight > seen[key].weight:
+            seen[key] = sig
+    return list(seen.values())
+
+
 def compute_verdict(
     signals: list[Signal],
     ml_phish_prob: float,
     auth_result: Any,
     origin_hops: list[dict],
     errors: list[str],
+    reply_to_domain: str = "",
+    from_domain: str = "",
 ) -> VerdictResult:
     """
     Compute final verdict from all analyzer results.
     """
+    # Deduplicate signals by (name, evidence) - fix for duplicate lookalike signals
+    signals = _deduplicate_signals(signals)
+
     # Calculate risk score
     score = calculate_risk_score(signals, ml_phish_prob)
 
     # Calculate confidence
     origin_assessment, origin_conf = determine_origin_assessment(
-        auth_result, origin_hops, get_settings().trusted_relays_list
+        auth_result, origin_hops, get_settings().trusted_relays_list,
+        risk_score=score, reply_to_domain=reply_to_domain, from_domain=from_domain
     )
     spf_pass = getattr(auth_result, 'spf', 'none') == 'pass'
     dkim_pass = getattr(auth_result, 'dkim', 'none') == 'pass'

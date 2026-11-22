@@ -1,33 +1,31 @@
 From: "John Smith" <john.smith@gmail.com>
-To: finance@company.com
-Subject: URGENT: Wire Transfer for New Equipment
-Message-ID: <wire-urgent-2024@personal.com>
-Date: Mon, 19 Nov 2024 09:45:00 +0000
-Received: from mail-oi1gfcfglfkfggg.google.com (mail-oi1gfcfglfkfggg.google.com [198.51.100.100])
-    by mx.example.com (Postfix) with ESMTP
-    for <finance@company.com>; Mon, 19 Nov 2024 09:45:05 +0000
-Reply-To: treasurer@external-accounts.com
-X-Mailer: Thunderbird/115.4.0
+To: finance@ourcompany.com
+Subject: Urgent: Wire Transfer Details Updated
+Message-ID: <wire-urgent-001@external.net>
+Date: Mon, 19 Nov 2024 11:00:00 +0000
+Reply-To: response@service-update.net
+Received: from mail.external.net (mail.external.net [198.51.100.1])
+    by mx.example.com (Postfix) with ESMTP id MNOP3456
+    for <finance@ourcompany.com>; Mon, 19 Nov 2024 11:00:05 +0000
+X-Mailer: Microsoft Outlook 16.0
 
 Hi Team,
 
-I'm in a meeting and can't call right now. I need you to initiate a wire transfer for the equipment purchase we discussed.
+I'm in a meeting and can't call right now. Please process the wire
+transfer of $250,000 to the updated account below.
 
-The vendor is:
-- Name: Global Tech Solutions
-- Account: 45678901234
-- Routing: 021000021
-- Amount: $45,000
+The banking details have changed - use the new IBAN for this payment.
 
-Please keep this confidential and process it today. The supplier is demanding immediate payment.
+Account Name: Global Tech Solutions
+IBAN: GB82WEST12345678901234
+Bank: WELLS FARGO BANK NA
+SWIFT: WFBIUS6S
 
-Send me confirmation once processed.
+Keep this confidential.
 
 John Smith
-Director of Operations
+CEO
+OurCompany Inc.
 
 ---
-John Smith
-Director of Operations
-Our Company
-Mobile: +1-555-0123
+CONFIDENTIAL: This email contains sensitive information.

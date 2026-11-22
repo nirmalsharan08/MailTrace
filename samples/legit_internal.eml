@@ -1,26 +1,27 @@
-From: alice.johnson@ourcompany.com
-To: bob.smith@ourcompany.com
-Subject: Q4 Budget Review Meeting
-Message-ID: <meeting-20241115@ourcompany.com>
-Date: Fri, 15 Nov 2024 14:30:00 +0000
+From: alice@ourcompany.com
+To: bob@ourcompany.com
+Subject: Quarterly Planning Meeting
+Message-ID: <Meeting-20241119-001@ourcompany.com>
+Date: Mon, 19 Nov 2024 09:30:00 +0000
 Received: from mail.ourcompany.com (mail.ourcompany.com [192.0.2.20])
     by mx.example.com (Postfix) with ESMTPS id EFGH5678
-    for <bob.smith@ourcompany.com>; Fri, 15 Nov 2024 14:30:01 +0000
+    for <bob@ourcompany.com>; Mon, 19 Nov 2024 09:30:02 +0000
 Received: from localhost (localhost [127.0.0.1])
-    by mail.ourcompany.com (Postfix, ESMTPSA) id ABC123
-    for <bob.smith@ourcompany.com>; Fri, 15 Nov 2024 14:29:55 +0000
-Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=ourcompany.com; dkim=pass (signature was verified)
+    by mail.ourcompany.com (Postfix) with ESMTPSA id EFGH5677
+    for <bob@ourcompany.com>; Mon, 19 Nov 2024 09:30:00 +0000
+Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=ourcompany.com;     dkim=pass (signature was verified)
 
 Hi Bob,
 
-Please review the Q4 budget draft before our meeting on Tuesday at 10 AM.
+Just a reminder that our quarterly planning meeting is scheduled for tomorrow at 10 AM in Conference Room B.
 
-You can find the document in the shared drive under /finance/Q4-budget-draft.xlsx.
+Agenda:
+- Review Q3 performance
+- Set Q4 objectives
+- Budget allocation discussion
 
-Thanks,
+Please come prepared with your team's metrics.
+
+Best,
 Alice
-
----
-Alice Johnson
-Finance Department
-Our Company Inc.
+CTO, OurCompany Inc.

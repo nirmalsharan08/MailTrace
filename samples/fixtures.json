@@ -7,7 +7,8 @@
       "lat": 37.7749,
       "lon": -122.4194,
       "asn": "AS12345",
-      "asn_org": "TestMail Inc.",
+      "asn_org": "Mandrill (Mailchimp)",
+      "asn_keywords": ["mandrill", "mailchimp", "newsletter", "esp"],
       "is_tor_exit": false,
       "is_vpn_proxy": false,
       "is_cloud": false
@@ -20,6 +21,7 @@
       "lon": -77.4874,
       "asn": "AS44444",
       "asn_org": "Amazon Technologies Inc.",
+      "asn_keywords": ["amazon", "aws", "amazonaws", "cloud"],
       "is_tor_exit": false,
       "is_vpn_proxy": false,
       "is_cloud": true
@@ -31,10 +33,11 @@
       "lat": 40.7128,
       "lon": -74.0060,
       "asn": "AS55555",
-      "asn_org": "Amazon AWS",
+      "asn_org": "Pepipost Netcore Group",
+      "asn_keywords": ["pepipost", "netcore", "netcoremail", "esp"],
       "is_tor_exit": false,
       "is_vpn_proxy": false,
-      "is_cloud": true
+      "is_cloud": false
     },
     "198.51.100.1": {
       "country": "Russia",
@@ -44,6 +47,7 @@
       "lon": 37.6173,
       "asn": "AS11111",
       "asn_org": "Some VPS Provider",
+      "asn_keywords": [],
       "is_tor_exit": true,
       "is_vpn_proxy": true,
       "is_cloud": false
@@ -56,6 +60,7 @@
       "lon": 72.8777,
       "asn": "AS22222",
       "asn_org": "HDFC Secure Services",
+      "asn_keywords": [],
       "is_tor_exit": false,
       "is_vpn_proxy": false,
       "is_cloud": false
@@ -68,6 +73,7 @@
       "lon": 9.9937,
       "asn": "AS33333",
       "asn_org": "DigitalOcean LLC",
+      "asn_keywords": ["digitalocean", "cloud"],
       "is_tor_exit": false,
       "is_vpn_proxy": false,
       "is_cloud": true
@@ -80,6 +86,7 @@
       "lon": -77.4874,
       "asn": "AS44444",
       "asn_org": "Amazon Technologies Inc.",
+      "asn_keywords": ["amazon", "aws", "amazonaws", "cloud"],
       "is_tor_exit": false,
       "is_vpn_proxy": false,
       "is_cloud": true
@@ -92,6 +99,7 @@
       "lon": 4.9041,
       "asn": "AS66666",
       "asn_org": "Cloudflare Inc.",
+      "asn_keywords": ["cloudflare", "cdn", "cloud"],
       "is_tor_exit": false,
       "is_vpn_proxy": false,
       "is_cloud": true
@@ -104,6 +112,7 @@
       "lon": 139.6503,
       "asn": "AS77777",
       "asn_org": "NEC Corporation",
+      "asn_keywords": [],
       "is_tor_exit": true,
       "is_vpn_proxy": false,
       "is_cloud": false
@@ -116,6 +125,7 @@
       "lon": -79.3832,
       "asn": "AS88888",
       "asn_org": "Rogers Communications",
+      "asn_keywords": [],
       "is_tor_exit": false,
       "is_vpn_proxy": false,
       "is_cloud": false

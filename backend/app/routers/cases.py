@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import desc
+from sqlalchemy import desc, func
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
@@ -36,7 +36,8 @@ async def list_emails(
     query = db.query(Email).order_by(desc(Email.received_at))
 
     if verdict:
-        query = query.filter(Email.verdict == verdict)
+        # Support searching for compound verdicts
+        query = query.filter(Email.verdict.startswith(verdict))
 
     if min_score is not None:
         query = query.filter(Email.risk_score >= min_score)
@@ -49,13 +50,15 @@ async def list_emails(
     results = []
     for email in query.all():
         settings = get_settings()
+        # Use from_display if available, otherwise fall back to from_addr
+        sender_display = email.from_display or email.from_addr
         entry = {
             "id": email.id,
             "sha256": email.sha256,
             "received_at": email.received_at.isoformat() if email.received_at else None,
             "subject": email.subject,
             "from_display": (
-                mask_email_address(email.from_display) if settings.mask_pii else email.from_display
+                mask_email_address(sender_display) if settings.mask_pii else sender_display
             ),
             "from_addr": (
                 mask_email_address(email.from_addr) if settings.mask_pii else email.from_addr
@@ -143,7 +146,7 @@ async def get_email(
         "sha256": email.sha256,
         "received_at": email.received_at.isoformat() if email.received_at else None,
         "subject": email.subject,
-        "from_display": mask_email_address(email.from_display) if settings.mask_pii else email.from_display,
+        "from_display": mask_email_address(email.from_display) if settings.mask_pii else (email.from_display or email.from_addr),
         "from_addr": mask_email_address(email.from_addr) if settings.mask_pii else email.from_addr,
         "return_path": email.return_path,
         "reply_to": mask_email_address(email.reply_to) if settings.mask_pii else email.reply_to,
@@ -218,8 +221,8 @@ async def get_email_trace(
                 "country": geo.get("country", ""),
                 "region": geo.get("region", ""),
                 "city": geo.get("city", ""),
-                "lat": geo.get("location", {}).get("lat", 0) if isinstance(geo.get("location"), dict) else 0,
-                "lon": geo.get("location", {}).get("lon", 0) if isinstance(geo.get("location"), dict) else 0,
+                "lat": geo.get("location", {}).get("lat", 0) if isinstance(geo.get("location"), dict) else geo.get("lat", 0),
+                "lon": geo.get("location", {}).get("lon", 0) if isinstance(geo.get("location"), dict) else geo.get("lon", 0),
                 "asn": geo.get("asn", ""),
                 "asn_org": geo.get("asn_org", ""),
                 "isp": geo.get("isp", ""),
@@ -243,15 +246,16 @@ async def get_stats(db: Session = Depends(get_db)):
     Get dashboard statistics.
 
     Returns:
-    - verdict counts
+    - verdict counts (bucketed by band)
     - top origin countries
     - top ASNs
     - timeline of emails per day
     """
-    from sqlalchemy import func
 
+    # Verdict counts - bucketed by band: legitimate (0-24), suspicious (25-49),
+    # likely phishing (50-74), high-risk (75-100)
     stats = {
-        "total_emails": 0,
+        "total_emails": db.query(func.count(Email.id)).scalar() or 0,
         "verdict_counts": {
             "legitimate": 0,
             "suspicious": 0,
@@ -263,40 +267,57 @@ async def get_stats(db: Session = Depends(get_db)):
         "timeline": [],
     }
 
-    # Total count
-    stats["total_emails"] = db.query(func.count(Email.id)).scalar() or 0
-
-    # Verdict counts - handle both exact and compound verdicts (e.g., "high-risk (phishing)")
-    verdicts = db.query(Email.verdict, func.count(Email.id)).group_by(Email.verdict).all()
-    for verdict, count in verdicts:
-        # Check for exact match first
-        if verdict in stats["verdict_counts"]:
-            stats["verdict_counts"][verdict] = count
-        # Then check if verdict starts with a known category
+    # Count by risk score thresholds
+    counts = db.query(Email.risk_score).all()
+    for (score,) in counts:
+        if score <= 24:
+            stats["verdict_counts"]["legitimate"] += 1
+        elif score <= 49:
+            stats["verdict_counts"]["suspicious"] += 1
+        elif score <= 74:
+            stats["verdict_counts"]["likely phishing"] += 1
         else:
-            for category in stats["verdict_counts"]:
-                if verdict and verdict.startswith(category):
-                    stats["verdict_counts"][category] += count
+            stats["verdict_counts"]["high-risk"] += 1
+
+    # Top countries from hops (earliest public hop)
+    # Get all emails, then find earliest public hop for each
+    countries = {}
+    asns = {}
+
+    # Import the is_private_ip function to use the same logic as ipintel module
+    from ..analyzers.ipintel import is_private_ip
+
+    # We want the origin IP for each email.
+    # Logic: earliest public hop.
+    for email in db.query(Email).all():
+        hops = db.query(Hop).filter(Hop.email_id == email.id).order_by(Hop.index).all()
+        # Find first public (= non-private) ip, then get its geo info
+        origin_geo = None
+        for hop in hops:
+            ip = hop.from_ip
+            if ip and not is_private_ip(ip):
+                if hop.geo_json:
+                    origin_geo = hop.geo_json
                     break
 
-    # Top countries from hops
-    countries = {}
-    for hop in db.query(Hop).filter(Hop.geo_json != None).all():  # noqa: E711
-        if hop.geo_json:
-            country = hop.geo_json.get("country", "Unknown")
-            countries[country] = countries.get(country, 0) + 1
+        if origin_geo:
+            country = origin_geo.get("country")
+            # Skip null/empty country values
+            if country and country not in (None, "Unknown", ""):
+                countries[country] = countries.get(country, 0) + 1
+
+            asn = origin_geo.get("asn") or origin_geo.get("asn_org")
+            asn_org = origin_geo.get("asn_org", "")
+            if not asn:
+                asn = "Unknown"
+            if not asn_org:
+                asn_org = "Unknown"
+            key = f"{asn} ({asn_org})" if asn != "Unknown" else "Unknown"
+            if key != "Unknown":
+                asns[key] = asns.get(key, 0) + 1
 
     sorted_countries = sorted(countries.items(), key=lambda x: x[1], reverse=True)[:10]
     stats["top_countries"] = [{"country": c, "count": n} for c, n in sorted_countries]
-
-    # Top ASNs
-    asns = {}
-    for hop in db.query(Hop).filter(Hop.geo_json != None).all():  # noqa: E711
-        if hop.geo_json:
-            asn = hop.geo_json.get("asn", "Unknown")
-            asn_org = hop.geo_json.get("asn_org", "Unknown")
-            key = f"{asn} ({asn_org})" if asn != "Unknown" else "Unknown"
-            asns[key] = asns.get(key, 0) + 1
 
     sorted_asns = sorted(asns.items(), key=lambda x: x[1], reverse=True)[:10]
     stats["top_asns"] = [{"asn": a, "count": n} for a, n in sorted_asns]

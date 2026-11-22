@@ -1,22 +1,21 @@
-From: "Amazon Security" <no-reply@email-amazon.com>
+From: "Amazon Security" <no-reply@email Amazon.com>
 To: user@customer.com
-Subject: Account Security Alert - Sign in Required
-Message-ID: <amzn-security-alert@amazon.com>
-Date: Mon, 19 Nov 2024 11:00:00 +0000
-Received: from mail.amazon.com (mail.amazon.com [192.0.2.100])
-    by mx.example.com (Postfix) with ESMTP
-    for <user@customer.com>; Mon, 19 Nov 2024 11:00:05 +0000
+Subject: Unusual Sign-In Detected - Action Required
+Message-ID: <amazon-spoof-2024@amazon-security.com>
+Date: Mon, 19 Nov 2024 12:30:00 +0000
+Received: from unknown.host (unknown.host [203.0.113.50])
+    by mx.example.com (Postfix) with ESMTP id QRST7890
+    for <user@customer.com>; Mon, 19 Nov 2024 12:30:10 +0000
 
-WARNING: Your Amazon account has been accessed from an unfamiliar location.
+We detected an unusual sign-in to your Amazon account from a different location.
 
-If you did not sign in recently, please verify your account immediately to prevent unauthorized access.
+If this was you, please confirm by clicking below:
 
-Click here to verify: https://amazon-verify-account.com/login
+https://amazon-verify-account.com/confirm-signin
 
-This is an automated security message. Please do not reply.
+If you did not recognize this activity, your password may have been compromised.
 
-Amazon.com, Inc.
-Seattle, WA
+Amazon Security Team
 
 ---
-This email was sent to user@customer.com. If you are not the intended recipient, please delete this email immediately.
+This email was sent to user@customer.com
