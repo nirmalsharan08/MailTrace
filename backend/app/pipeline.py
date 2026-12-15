@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from .analyzers.auth import analyze_auth
 from .analyzers.content_ml import analyze_content
@@ -16,13 +17,20 @@ from .analyzers.origin import analyze_origin
 from .analyzers.parser import parse_eml_bytes
 from .analyzers.scoring import compute_verdict
 from .analyzers.urls import analyze_urls_attachments
-from .config import get_settings
+from .config import get_settings, load_ip_fixtures
 from .db import SessionLocal
+from .forensics.custody import store_evidence, write_audit_entry
 from .graph.builder import build_ioc_graph
-from .models import IOC, AuditLog, Campaign, Email, EmailIOC, Hop
-from .schemas import ParsedEmail, Signal, Severity
+from .models import IOC, Campaign, Email, EmailIOC, Hop
+from .models import AuthResult as AuthResultModel
+from .schemas import ParsedEmail, Severity, Signal
+from .utils.ip import is_private_ip
 
 logger = logging.getLogger(__name__)
+
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class PipelineResult:
@@ -31,15 +39,20 @@ class PipelineResult:
     def __init__(self, sha256: str):
         self.sha256 = sha256
         self.parsed: ParsedEmail | None = None
+        self.header_signals: list[Signal] = []
         self.auth_result = None
-        self.origin_hops: list[dict] = []
-        self.ip_intel: list[dict] = []
-        self.domain_intel: list[dict] = []
-        self.url_results: list[dict] = []
+        self.origin_hops: list[dict[str, Any]] = []
+        self.verified_region: list[dict[str, Any]] = []
+        self.claimed_region: list[dict[str, Any]] = []
+        self.trace_confidence: float = 0.5
+        self.ip_intel: list[dict[str, Any]] = []
+        self.domain_intel: Any = None
+        self.url_results: Any = None
         self.content_result = None
         self.verdict_result = None
+        self.all_signals: list[Signal] = []
         self.errors: list[str] = []
-        self.campaign_id: int | None = None  # Assigned during persistence
+        self.campaign_id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -58,93 +71,137 @@ def compute_sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _is_private_ip(ip: str) -> bool:
-    """Check if IP is private."""
-    if not ip:
-        return True
-    private_prefixes = ('10.', '172.16.', '172.17.', '172.18.', '172.19.', '172.20.',
-                        '172.21.', '172.22.', '172.23.', '172.24.', '172.25.', '172.26.',
-                        '172.27.', '172.28.', '172.29.', '172.30.', '172.31.', '192.168.',
-                        '127.', '169.254.', '100.64.')
-    return any(ip.startswith(p) for p in private_prefixes) or ip == '::1'
-
-
-def _get_first_public_origin_ip(origin_hops: list[dict]) -> str | None:
-    """Extract the first public IP from the origin hops (walking backward from newest)."""
-    for hop in reversed(origin_hops):  # Start from newest (last in list)
+def _get_first_public_origin_ip(origin_hops: list[dict[str, Any]]) -> str | None:
+    """Extract the first public IP from the origin hops (oldest first)."""
+    for hop in origin_hops:
         ip = hop.get("from_ip") or hop.get("ip", "")
-        if ip and not _is_private_ip(ip):
+        if ip and not is_private_ip(ip):
             return ip
     return None
 
 
-def _check_esp_origin(ip: str, origin_hops: list[dict]) -> dict | None:
-    """Check if IP belongs to a known ESP and return info."""
-    from .config import load_ip_fixtures
-
+def _check_esp_origin(ip: str) -> dict[str, str] | None:
+    """Check if IP belongs to a known ESP from offline fixtures."""
     fixtures = load_ip_fixtures()
     if not fixtures:
         return None
 
+    esp_keywords = (
+        "pepipost", "netcore", "sendgrid", "mailchimp", "mandrill",
+        "amazon", "google", "microsoft", "mailgun", "postmark", "brevo",
+    )
     for ip_fixture in fixtures:
-        if ip_fixture.get("ip") == ip:
-            asns = ip_fixture.get("asn_keywords", [])
-            for asn in asns:
-                asn_lower = asn.lower() if isinstance(asn, str) else str(asn).lower()
-                # Check for ESP keywords in ASN
-                for esp in ["pepipost", "netcore", "sendgrid", "mailchimp", "amazon", "google", "microsoft", "mailgun", "postmark", "brevo"]:
-                    if esp in asn_lower:
-                        return {"esp_name": esp, "asn": asn}
+        if ip_fixture.get("ip") != ip:
+            continue
+        for asn in ip_fixture.get("asn_keywords", []):
+            asn_lower = str(asn).lower()
+            for esp in esp_keywords:
+                if esp in asn_lower:
+                    return {"esp_name": esp, "asn": str(asn)}
     return None
 
 
-def _enrich_hops_with_geo(hops: list[dict], ip_intel: list[dict]) -> list[dict]:
-    """Enrich hop records with geo data from IP intelligence results."""
-    ip_intel_map = {}
-    for intel in ip_intel:
-        ip = intel.get("ip")
-        if ip and intel.get("geo"):
-            ip_intel_map[ip] = intel
+def _serialize_hops(hops: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert hop dictionaries into JSON-serializable structures."""
+    serialized = []
+    for i, hop in enumerate(hops):
+        ts = hop.get("timestamp")
+        if hasattr(ts, "isoformat"):
+            ts_val = ts.isoformat()
+        elif ts is not None:
+            ts_val = str(ts)
+        else:
+            ts_val = None
 
+        geo = hop.get("geo_json") or {}
+        serialized.append({
+            "index": hop.get("index", i),
+            "from_host": hop.get("from_host", ""),
+            "from_ip": hop.get("from_ip", ""),
+            "from_rdns": hop.get("from_rdns", ""),
+            "by_host": hop.get("by_host", ""),
+            "protocol": hop.get("protocol", ""),
+            "timestamp": ts_val,
+            "timestamp_str": hop.get("timestamp_str", ""),
+            "is_private": bool(hop.get("is_private", False)),
+            "is_trusted": bool(hop.get("is_trusted", False)),
+            "is_suspicious": bool(hop.get("suspicious", hop.get("is_suspicious", False))),
+            "helo_rdns_match": bool(hop.get("helo_rdns_match", False)),
+            "is_tor_exit": bool(hop.get("is_tor_exit", False)),
+            "is_vpn_proxy": bool(hop.get("is_vpn_proxy", False)),
+            "is_cloud": bool(hop.get("is_cloud", False)),
+            "geo_json": geo,
+            "country": geo.get("country", ""),
+            "region": geo.get("region", ""),
+            "city": geo.get("city", ""),
+            "lat": geo.get("lat"),
+            "lon": geo.get("lon"),
+            "asn": geo.get("asn", ""),
+            "asn_org": geo.get("asn_org", ""),
+        })
+    return serialized
+
+
+def _enrich_hops_with_geo(
+    hops: list[dict[str, Any]],
+    ip_intel: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Enrich hop records with geo data and Tor/VPN/Cloud flags from IP intel."""
+    ip_intel_map = {info["ip"]: info for info in ip_intel if info.get("ip")}
     enriched_hops = []
+
     for hop in hops:
-        enriched_hop = hop.copy()
+        enriched = hop.copy()
         ip = hop.get("from_ip")
         if ip and ip in ip_intel_map:
             intel = ip_intel_map[ip]
-            geo = intel.get("geo", {})
-            enriched_hop["geo_json"] = {
+            geo = intel.get("geo") or {}
+            enriched["geo_json"] = {
                 **geo,
                 "asn": intel.get("asn"),
                 "asn_org": intel.get("asn_org"),
+                "is_tor_exit": intel.get("is_tor_exit", False),
+                "is_vpn_proxy": intel.get("is_vpn_proxy", False),
+                "is_cloud": intel.get("is_cloud", False),
+                "confidence": intel.get("confidence"),
             }
-        enriched_hops.append(enriched_hop)
+            enriched["is_tor_exit"] = bool(intel.get("is_tor_exit", False))
+            enriched["is_vpn_proxy"] = bool(intel.get("is_vpn_proxy", False))
+            enriched["is_cloud"] = bool(intel.get("is_cloud", False))
+        enriched_hops.append(enriched)
 
     return enriched_hops
 
 
-def _persist_hops(session, email_id: int, hops: list[dict]) -> None:
+def _persist_hops(session, email_id: int, hops: list[dict[str, Any]]) -> None:
     """Persist hop records for an email."""
+    session.query(Hop).filter(Hop.email_id == email_id).delete()
     if not hops:
         return
 
     for i, hop in enumerate(hops):
-        hop_obj = Hop(
-            email_id=email_id,
-            index=i,
-            from_host=hop.get('from_host', ''),
-            from_ip=hop.get('from_ip', ''),
-            by_host=hop.get('by_host', ''),
-            timestamp=(
-                datetime.fromisoformat(hop['timestamp'])
-                if isinstance(hop.get('timestamp'), str)
-                else hop.get('timestamp')
-            ),
-            is_private=hop.get('is_private', False),
-            is_trusted=hop.get('is_trusted', False),
-            geo_json=hop.get('geo_json', {}),
+        ts_val = hop.get("timestamp")
+        if isinstance(ts_val, str):
+            try:
+                ts_val = datetime.fromisoformat(ts_val)
+            except ValueError:
+                ts_val = None
+        if hasattr(ts_val, "tzinfo") and ts_val is not None and ts_val.tzinfo is not None:
+            ts_val = ts_val.astimezone(timezone.utc).replace(tzinfo=None)
+
+        session.add(
+            Hop(
+                email_id=email_id,
+                index=hop.get("index", i),
+                from_host=hop.get("from_host", ""),
+                from_ip=hop.get("from_ip", ""),
+                by_host=hop.get("by_host", ""),
+                timestamp=ts_val,
+                is_private=bool(hop.get("is_private", False)),
+                is_trusted=bool(hop.get("is_trusted", False)),
+                geo_json=hop.get("geo_json", {}),
+            )
         )
-        session.add(hop_obj)
 
 
 def _persist_auth_result(session, email_id: int, auth_result) -> None:
@@ -152,143 +209,136 @@ def _persist_auth_result(session, email_id: int, auth_result) -> None:
     if not auth_result:
         return
 
-    from .models import AuthResult as AuthResultModel
-
     existing = session.query(AuthResultModel).filter(AuthResultModel.email_id == email_id).first()
-
+    fields = {
+        "spf": auth_result.spf,
+        "dkim": auth_result.dkim,
+        "dmarc": auth_result.dmarc,
+        "spf_aligned": auth_result.spf_aligned,
+        "dkim_aligned": auth_result.dkim_aligned,
+        "spf_domain": auth_result.spf_domain,
+        "dkim_domain": auth_result.dkim_domain,
+        "dkim_selector": auth_result.dkim_selector,
+        "dmarc_policy": auth_result.dmarc_policy,
+        "dmarc_subdomain_policy": auth_result.dmarc_subdomain_policy,
+        "dmarc_pct": auth_result.dmarc_pct,
+        "details_json": getattr(auth_result, "details", None),
+        "flags": getattr(auth_result, "flags", []),
+    }
     if existing:
-        existing.spf = auth_result.spf
-        existing.dkim = auth_result.dkim
-        existing.dmarc = auth_result.dmarc
-        existing.spf_aligned = auth_result.spf_aligned
-        existing.dkim_aligned = auth_result.dkim_aligned
-        existing.spf_domain = auth_result.spf_domain
-        existing.dkim_domain = auth_result.dkim_domain
-        existing.dkim_selector = auth_result.dkim_selector
-        existing.dmarc_policy = auth_result.dmarc_policy
-        existing.dmarc_subdomain_policy = auth_result.dmarc_subdomain_policy
-        existing.dmarc_pct = auth_result.dmarc_pct
-        existing.details_json = getattr(auth_result, 'details_json', None)
-        existing.flags = getattr(auth_result, 'flags', [])
+        for k, v in fields.items():
+            setattr(existing, k, v)
     else:
-        auth_obj = AuthResultModel(
-            email_id=email_id,
-            spf=auth_result.spf,
-            dkim=auth_result.dkim,
-            dmarc=auth_result.dmarc,
-            spf_aligned=auth_result.spf_aligned,
-            dkim_aligned=auth_result.dkim_aligned,
-            spf_domain=auth_result.spf_domain,
-            dkim_domain=auth_result.dkim_domain,
-            dkim_selector=auth_result.dkim_selector,
-            dmarc_policy=auth_result.dmarc_policy,
-            dmarc_subdomain_policy=auth_result.dmarc_subdomain_policy,
-            dmarc_pct=auth_result.dmarc_pct,
-            details_json=getattr(auth_result, 'details_json', None),
-            flags=getattr(auth_result, 'flags', []),
-        )
-        session.add(auth_obj)
+        session.add(AuthResultModel(email_id=email_id, **fields))
 
 
 def _persist_iocs(
     session,
     email_id: int,
-    parsed: ParsedEmail,
-    origin_hops: list[dict],
-    ip_intel: list[dict],
-    url_results: list[dict],
-    domain_intel: list[dict],
+    parsed: ParsedEmail | None,
+    origin_hops: list[dict[str, Any]],
+    ip_intel: list[dict[str, Any]],
+    url_results: Any,
+    domain_intel: Any,
 ) -> None:
-    """Persist IOCs for an email."""
+    """Persist IOCs and email-IOC links for an email."""
     if not parsed:
         return
 
-    ioc_data = []
+    ioc_data: list[tuple[str, str, str]] = []
 
-    if parsed.from_addr and '@' in parsed.from_addr:
-        domain = parsed.from_addr.split('@')[1]
-        ioc_data.append(('domain', domain, 'sender_domain'))
+    if parsed.from_addr:
+        ioc_data.append(("email", parsed.from_addr.lower(), "sent_from"))
+        if "@" in parsed.from_addr:
+            ioc_data.append(("domain", parsed.from_addr.split("@", 1)[1].lower(), "sender_domain"))
 
     if parsed.reply_to:
-        ioc_data.append(('email', parsed.reply_to, 'reply_to'))
+        ioc_data.append(("email", parsed.reply_to.lower(), "reply_to"))
 
-    if parsed.return_path and '@' in parsed.return_path:
-        domain = parsed.return_path.split('@')[1]
-        ioc_data.append(('domain', domain, 'return_path'))
+    if parsed.return_path and "@" in parsed.return_path:
+        ioc_data.append(("domain", parsed.return_path.split("@", 1)[1].lower(), "return_path"))
 
     for hop in origin_hops:
-        if hop.get('from_ip'):
-            ioc_data.append(('ip', hop['from_ip'], 'origin_ip'))
+        ip = hop.get("from_ip")
+        if ip and not is_private_ip(ip):
+            ioc_data.append(("ip", ip, "origin_ip"))
 
     for ip_info in ip_intel:
-        if ip_info.get('ip'):
-            ioc_data.append(('ip', ip_info['ip'], 'hopping_ip'))
+        ip = ip_info.get("ip")
+        if ip and not is_private_ip(ip):
+            ioc_data.append(("ip", ip, "origin_ip"))
+        asn = ip_info.get("asn")
+        if asn:
+            ioc_data.append(("asn", str(asn), "in_asn"))
 
-    if url_results:
-        links = getattr(url_results, 'links', [])
-        for link in links:
-            if isinstance(link, dict) and link.get('url'):
-                ioc_data.append(('url', link['url'], 'link'))
-                from urllib.parse import urlparse
-                parsed = urlparse(link['url'])
-                if parsed.netloc:
-                    ioc_data.append(('domain', parsed.netloc, 'link_domain'))
+    links = getattr(url_results, "links", None) or []
+    for link in links:
+        if isinstance(link, dict) and link.get("url"):
+            url_str = link["url"]
+            ioc_data.append(("url", url_str, "link"))
+            parsed_url = urlparse(url_str)
+            if parsed_url.hostname:
+                ioc_data.append(("domain", parsed_url.hostname.lower(), "link_domain"))
 
-    if domain_intel:
-        if hasattr(domain_intel, 'domain') and domain_intel.domain:
-            for d in domain_intel.domain.split(','):
-                d = d.strip()
-                if d and '@' in d:
-                    d = d.split('@')[-1]
-                if d:
-                    ioc_data.append(('domain', d, 'sender_domain_intel'))
+    attachments = getattr(url_results, "attachments", None) or getattr(parsed, "attachments", []) or []
+    for att in attachments:
+        if isinstance(att, dict) and att.get("sha256"):
+            ioc_data.append(("hash", att["sha256"], "attachment_hash"))
 
-        if hasattr(domain_intel, 'signals'):
-            import re
-            domain_pattern = r'\b([a-zA-Z0-9](?:[a-zA-Z0-9-]+[a-zA-Z0-9])?\.[a-zA-Z]{2,})\b'
-            for sig in domain_intel.signals:
-                if hasattr(sig, 'evidence') and sig.evidence:
-                    match = re.search(domain_pattern, sig.evidence)
-                    if match:
-                        ioc_data.append(('domain', match.group(1), 'domain_intel'))
+    if domain_intel and hasattr(domain_intel, "details"):
+        for d_info in (domain_intel.details or {}).get("domains", []):
+            dom = d_info.get("domain")
+            if dom:
+                ioc_data.append(("domain", dom.lower(), "domain_intel"))
 
-    seen_iocs = set()
+    existing_ioc_ids = {
+        row[0] for row in session.query(EmailIOC.ioc_id).filter(EmailIOC.email_id == email_id).all()
+    }
+    seen_iocs: set[tuple[str, str]] = set()
     for ioc_type, value, role in ioc_data:
-        key = (ioc_type, value)
+        clean_val = str(value).strip()
+        if not clean_val:
+            continue
+        key = (ioc_type, clean_val)
         if key in seen_iocs:
             continue
         seen_iocs.add(key)
 
-        ioc = session.query(IOC).filter_by(type=ioc_type, value=str(value)).first()
+        ioc = session.query(IOC).filter_by(type=ioc_type, value=clean_val).first()
         if not ioc:
-            ioc = IOC(type=ioc_type, value=str(value))
+            ioc = IOC(type=ioc_type, value=clean_val)
             session.add(ioc)
             session.flush()
+        else:
+            ioc.last_seen = _utc_now_naive()
 
-        existing = session.query(EmailIOC).filter_by(email_id=email_id, ioc_id=ioc.id).first()
-        if not existing:
-            email_ioc = EmailIOC(email_id=email_id, ioc_id=ioc.id, role=role)
-            session.add(email_ioc)
+        if ioc.id not in existing_ioc_ids:
+            existing_ioc_ids.add(ioc.id)
+            session.add(EmailIOC(email_id=email_id, ioc_id=ioc.id, role=role))
 
 
 def _propagate_campaign_association(session, email: Email, campaign_id: int) -> None:
-    """Find other emails with the same IOCs and add them to the same campaign."""
-    from .models import Campaign as CampaignModel
+    """Find other emails sharing strong IOCs and merge into *campaign_id*."""
+    from .graph.campaigns import _is_strong_correlation_ioc
 
-    target_campaign = session.query(CampaignModel).filter(CampaignModel.id == campaign_id).first()
+    target_campaign = session.query(Campaign).filter(Campaign.id == campaign_id).first()
+    email_ioc_rows = (
+        session.query(EmailIOC, IOC)
+        .join(IOC, EmailIOC.ioc_id == IOC.id)
+        .filter(EmailIOC.email_id == email.id)
+        .all()
+    )
 
-    email_iocs = session.query(EmailIOC).filter(EmailIOC.email_id == email.id).all()
-
-    campaign_ids_to_merge = set()
-
-    for ei in email_iocs:
-        other_emails = session.query(Email).join(
-            EmailIOC, Email.id == EmailIOC.email_id
-        ).filter(
-            EmailIOC.ioc_id == ei.ioc_id,
-            Email.id != email.id,
-        ).all()
-
+    campaign_ids_to_merge: set[int] = set()
+    for ei, ioc in email_ioc_rows:
+        if not _is_strong_correlation_ioc(ei, ioc):
+            continue
+        other_emails = (
+            session.query(Email)
+            .join(EmailIOC, Email.id == EmailIOC.email_id)
+            .filter(EmailIOC.ioc_id == ei.ioc_id, Email.id != email.id)
+            .all()
+        )
         for other_email in other_emails:
             if other_email.campaign_id and other_email.campaign_id != campaign_id:
                 campaign_ids_to_merge.add(other_email.campaign_id)
@@ -298,176 +348,172 @@ def _propagate_campaign_association(session, email: Email, campaign_id: int) -> 
     for other_campaign_id in campaign_ids_to_merge:
         if other_campaign_id == campaign_id:
             continue
-
-        other_emails = session.query(Email).filter(Email.campaign_id == other_campaign_id).all()
-
-        for other_email in other_emails:
+        for other_email in session.query(Email).filter(Email.campaign_id == other_campaign_id).all():
             other_email.campaign_id = campaign_id
 
-        other_campaign = session.query(CampaignModel).filter(CampaignModel.id == other_campaign_id).first()
-        if other_campaign:
-            current_summary = target_campaign.summary if isinstance(target_campaign.summary, dict) else {}
+        other_campaign = session.query(Campaign).filter(Campaign.id == other_campaign_id).first()
+        if other_campaign and target_campaign:
+            cur_summary = dict(target_campaign.summary) if isinstance(target_campaign.summary, dict) else {}
             old_summary = other_campaign.summary if isinstance(other_campaign.summary, dict) else {}
+            cur_summary["email_ids"] = list(
+                set(cur_summary.get("email_ids", [])) | set(old_summary.get("email_ids", []))
+            )
+            merged_list = list(cur_summary.get("merged", []))
+            merged_list.append(other_campaign_id)
+            cur_summary["merged"] = merged_list
+            target_campaign.summary = cur_summary
 
-            existing_emails = current_summary.get('email_ids', [])
-            old_emails = old_summary.get('email_ids', [])
-            current_summary['email_ids'] = existing_emails + old_emails
-
-            if 'merged' in current_summary:
-                current_summary['merged'].append(other_campaign_id)
-            else:
-                current_summary['merged'] = [other_campaign_id]
-
-            target_campaign.summary = current_summary
-
-        session.query(CampaignModel).filter(CampaignModel.id == other_campaign_id).delete()
+        session.query(Campaign).filter(Campaign.id == other_campaign_id).delete()
 
     session.commit()
 
 
-def _write_audit_entry(action: str, email_id: str, actor: str = "pipeline") -> None:
-    """Write hash-chained audit log entry."""
-    try:
-        with SessionLocal() as session:
-            prev_entry = session.query(AuditLog).order_by(AuditLog.id.desc()).first()
-            prev_hash = prev_entry.entry_hash if prev_entry else "0" * 64
+def _build_summary_snapshot(result: PipelineResult) -> dict[str, Any]:
+    """Build full forensic summary JSON stored on Email.summary_json."""
+    verdict_dict = result.verdict_result.to_dict() if result.verdict_result else {}
+    parsed = result.parsed
 
-            ts = datetime.utcnow().isoformat()
-            entry_hash = hashlib.sha256(f"{prev_hash}{ts}{actor}{action}{email_id}".encode()).hexdigest()
+    domain_details = []
+    if result.domain_intel and hasattr(result.domain_intel, "details"):
+        domain_details = (result.domain_intel.details or {}).get("domains", [])
 
-            entry = AuditLog(
-                ts=ts,
-                actor=actor,
-                action=action,
-                email_id=email_id,
-                prev_hash=prev_hash,
-                entry_hash=entry_hash,
-            )
-            session.add(entry)
-            session.commit()
-    except Exception as e:
-        logger.error(f"Audit log error: {e}")
+    url_details = []
+    att_details = []
+    if result.url_results and hasattr(result.url_results, "details"):
+        url_details = (result.url_results.details or {}).get("links", [])
+        att_details = (result.url_results.details or {}).get("attachments", [])
 
+    ml_result = {}
+    bec_patterns = []
+    if result.content_result:
+        ml_result = {
+            "label": result.content_result.label,
+            "probabilities": result.content_result.probabilities,
+            "top_terms": result.content_result.top_terms,
+        }
+        bec_patterns = result.content_result.bec_patterns
 
-def verify_audit_chain() -> dict[str, Any]:
-    """Verify the integrity of the audit log chain."""
-    with SessionLocal() as session:
-        entries = session.query(AuditLog).order_by(AuditLog.id).all()
+    raw_headers = ""
+    if parsed and parsed.headers:
+        raw_headers = "\n".join(f"{h.name}: {h.value}" for h in parsed.headers)
 
-    if not entries:
-        return {"valid": True, "message": "No audit entries"}
+    serialized_hops = _serialize_hops(result.origin_hops)
+    origin_ip = _get_first_public_origin_ip(result.origin_hops)
 
-    prev_hash = "0" * 64
-    for entry in entries:
-        hash_input = f"{prev_hash}{entry.ts}{entry.actor}{entry.action}{entry.email_id}"
-        expected_hash = hashlib.sha256(hash_input.encode()).hexdigest()
-        if entry.entry_hash != expected_hash:
-            return {
-                "valid": False,
-                "message": f"Chain broken at entry {entry.id}",
-                "expected": expected_hash,
-                "actual": entry.entry_hash,
-            }
-        prev_hash = entry.entry_hash
-
-    return {"valid": True, "total_entries": len(entries)}
+    return {
+        **verdict_dict,
+        "trace_confidence": result.trace_confidence,
+        "origin_ip": origin_ip,
+        "verified_region": [
+            h.get("from_ip") or h.get("from_host")
+            for h in result.verified_region
+            if h.get("from_ip") or h.get("from_host")
+        ],
+        "claimed_region": [
+            h.get("from_ip") or h.get("from_host")
+            for h in result.claimed_region
+            if h.get("from_ip") or h.get("from_host")
+        ],
+        "signals": [s.model_dump(mode="json") for s in result.all_signals],
+        "origin_hops": serialized_hops,
+        "ip_intel": result.ip_intel,
+        "domain_intel": domain_details,
+        "url_results": url_details,
+        "attachments": att_details,
+        "ml_result": ml_result,
+        "bec_patterns": bec_patterns,
+        "raw_headers": raw_headers,
+        "parsed": {
+            "to": parsed.to if parsed else "",
+            "cc": parsed.cc if parsed else "",
+            "return_path": parsed.return_path if parsed else "",
+            "reply_to": parsed.reply_to if parsed else "",
+            "x_mailer": parsed.x_mailer if parsed else "",
+            "user_agent": parsed.user_agent if parsed else "",
+        },
+    }
 
 
 def run_pipeline(raw_email: bytes, filename: str = "email.eml") -> PipelineResult:
-    """
-    Run the full analysis pipeline on raw email bytes.
-
-    Pipeline order (per section 5):
-    1. Ingest: store raw bytes under data/evidence/<sha256>.eml
-    2. Parse: headers, text/HTML bodies, links, attachments
-    3. Header forensics
-    4. Authentication (SPF/DKIM/DMARC)
-    5. Origin trace (Received chain)
-    6. IP intelligence
-    7. Domain intelligence
-    8. URL and attachment analysis
-    9. Content ML
-    10. Scoring and verdict
-    11. Graph update + campaign assignment
-    12. Persist result
-    """
+    """Run the full analysis pipeline on raw email bytes."""
+    del filename
     sha256 = compute_sha256(raw_email)
     result = PipelineResult(sha256)
-
-    from .config import DATA_DIR
 
     settings = get_settings()
     settings.ensure_dirs()
 
-    # Initialize database tables if needed
     try:
         from .db import engine
         from .models import Base
+
         Base.metadata.create_all(bind=engine)
     except Exception:
-        pass  # Non-critical if database unavailable
+        pass
 
-    # 1. Ingest - store evidence
-    evidence_path = Path(DATA_DIR) / "evidence" / f"{sha256}.eml"
-    evidence_path.parent.mkdir(parents=True, exist_ok=True)
-    if not evidence_path.exists():  # Don't overwrite existing
-        evidence_path.write_bytes(raw_email)
-        evidence_path.chmod(0o444)  # Read-only
+    # 1. Ingest - store read-only evidence
+    evidence_path: Path | None = None
+    try:
+        evidence_path = store_evidence(raw_email, sha256)
+    except Exception as exc:
+        result.errors.append(f"Evidence store error: {exc}")
 
     # 2. Parse
     try:
         result.parsed = parse_eml_bytes(raw_email)
         if result.parsed.sha256 != sha256:
             logger.warning("SHA-256 mismatch after parsing")
-    except Exception as e:
-        result.errors.append(f"Parse error: {str(e)}")
-        result.parsed = ParsedEmail()
+    except Exception as exc:
+        result.errors.append(f"Parse error: {exc}")
+        result.parsed = ParsedEmail(sha256=sha256)
 
     # 3. Header forensics
     try:
         header_result = analyze_headers(result.parsed)
         result.header_signals = header_result.signals
-    except Exception as e:
-        result.errors.append(f"Header analysis error: {str(e)}")
+    except Exception as exc:
+        result.errors.append(f"Header analysis error: {exc}")
         result.header_signals = []
 
     # 4. Authentication
     try:
         result.auth_result = analyze_auth(result.parsed, raw_email)
-    except Exception as e:
-        result.errors.append(f"Auth analysis error: {str(e)}")
+    except Exception as exc:
+        result.errors.append(f"Auth analysis error: {exc}")
         result.auth_result = None
 
     # 5. Origin trace
     try:
         origin_result = analyze_origin(result.parsed)
         result.origin_hops = origin_result.get("hops", [])
+        result.verified_region = origin_result.get("verified_hops", [])
+        result.claimed_region = origin_result.get("claimed_hops", [])
         result.trace_confidence = origin_result.get("trace_confidence", 0.5)
-    except Exception as e:
-        result.errors.append(f"Origin trace error: {str(e)}")
+    except Exception as exc:
+        result.errors.append(f"Origin trace error: {exc}")
         result.origin_hops = []
 
     # 6. IP intelligence
     try:
         result.ip_intel = get_ip_intel(result.origin_hops, offline_mode=settings.offline_mode)
         result.origin_hops = _enrich_hops_with_geo(result.origin_hops, result.ip_intel)
-    except Exception as e:
-        result.errors.append(f"IP intel error: {str(e)}")
+    except Exception as exc:
+        result.errors.append(f"IP intel error: {exc}")
         result.ip_intel = []
 
     # 7. Domain intelligence
     try:
         result.domain_intel = analyze_domain_intel(result.parsed)
-    except Exception as e:
-        result.errors.append(f"Domain intel error: {str(e)}")
-        result.domain_intel = []
+    except Exception as exc:
+        result.errors.append(f"Domain intel error: {exc}")
+        result.domain_intel = None
 
     # 8. URL and attachment analysis
     try:
         result.url_results = analyze_urls_attachments(result.parsed)
-    except Exception as e:
-        result.errors.append(f"URL analysis error: {str(e)}")
-        result.url_results = []
+    except Exception as exc:
+        result.errors.append(f"URL analysis error: {exc}")
+        result.url_results = None
 
     # 9. Content ML
     try:
@@ -479,118 +525,132 @@ def run_pipeline(raw_email: bytes, filename: str = "email.eml") -> PipelineResul
             from_addr=result.parsed.from_addr,
             reply_to=result.parsed.reply_to,
         )
-    except Exception as e:
-        result.errors.append(f"Content analysis error: {str(e)}")
+    except Exception as exc:
+        result.errors.append(f"Content analysis error: {exc}")
         result.content_result = None
 
     # 10. Scoring & verdict
     try:
-        all_signals = []
+        all_signals: list[Signal] = []
+        all_signals.extend(result.header_signals)
 
-        # Header signals
-        if hasattr(result, 'header_signals'):
-            all_signals.extend(result.header_signals)
-
-        # Authentication signals
         if result.auth_result:
             all_signals.extend(result.auth_result.signals)
-
-            # Add negative signals for auth pass (reduces risk)
             if result.auth_result.spf == "pass" and result.auth_result.spf_aligned:
-                all_signals.append(Signal(
-                    name="auth_pass",
-                    severity=Severity.info,
-                    weight=0.3,
-                    evidence=f"SPF pass with alignment for {result.auth_result.spf_domain}",
-                    category="auth_benign",
-                    signal_reduction=0.2,
-                ))
+                all_signals.append(
+                    Signal(
+                        name="auth_pass",
+                        severity=Severity.info,
+                        weight=0.5,
+                        evidence=f"SPF pass with alignment for {result.auth_result.spf_domain}",
+                        category="auth_benign",
+                        signal_reduction=0.35,
+                    )
+                )
             if result.auth_result.dkim == "pass" and result.auth_result.dkim_aligned:
-                all_signals.append(Signal(
-                    name="dkim_pass",
-                    severity=Severity.info,
-                    weight=0.3,
-                    evidence=f"DKIM pass with alignment (d={result.auth_result.dkim_domain}, s={result.auth_result.dkim_selector})",
-                    category="auth_benign",
-                    signal_reduction=0.15,
-                ))
+                all_signals.append(
+                    Signal(
+                        name="dkim_pass",
+                        severity=Severity.info,
+                        weight=0.5,
+                        evidence=(
+                            f"DKIM pass with alignment "
+                            f"(d={result.auth_result.dkim_domain}, s={result.auth_result.dkim_selector})"
+                        ),
+                        category="auth_benign",
+                        signal_reduction=0.35,
+                    )
+                )
 
-        # Content ML and BEC signals
         ml_phish_prob = 0.0
         if result.content_result:
-            # Handle numpy string keys in probabilities dict
             probs = result.content_result.probabilities
-            phishing_key = next((k for k in probs.keys() if str(k) == "phishing"), None)
+            phishing_key = next((k for k in probs if str(k) == "phishing"), None)
             ml_phish_prob = float(probs.get(phishing_key, 0.0)) if phishing_key else 0.0
-            for sig in result.content_result.signals:
-                all_signals.append(sig)
+            all_signals.extend(result.content_result.signals)
 
-        # Domain intel signals
-        if result.domain_intel and hasattr(result.domain_intel, 'signals'):
-            for sig in result.domain_intel.signals:
-                all_signals.append(sig)
+        if result.domain_intel and hasattr(result.domain_intel, "signals"):
+            all_signals.extend(result.domain_intel.signals)
 
-        # URL/attachment signals
-        if result.url_results and hasattr(result.url_results, 'signals'):
-            for sig in result.url_results.signals:
-                all_signals.append(sig)
+        if result.url_results and hasattr(result.url_results, "signals"):
+            all_signals.extend(result.url_results.signals)
 
-        # IP/Tor/VPN signals from IP intel
         for ip_info in result.ip_intel:
             if ip_info.get("is_tor_exit"):
-                all_signals.append(Signal(
-                    name="tor_exit",
-                    severity=Severity.high,
-                    weight=0.9,
-                    evidence=f"Tor exit node detected: {ip_info.get('ip')}",
-                    category="ip",
-                ))
+                all_signals.append(
+                    Signal(
+                        name="tor_exit",
+                        severity=Severity.high,
+                        weight=0.9,
+                        evidence=f"Tor exit node detected: {ip_info.get('ip')}",
+                        category="ip",
+                    )
+                )
             if ip_info.get("is_vpn_proxy"):
-                all_signals.append(Signal(
-                    name="vpn_proxy",
-                    severity=Severity.med,
-                    weight=0.4,
-                    evidence=f"VPN/proxy detected: {ip_info.get('ip')}",
-                    category="ip",
-                ))
+                all_signals.append(
+                    Signal(
+                        name="vpn_proxy",
+                        severity=Severity.med,
+                        weight=0.4,
+                        evidence=f"VPN/proxy detected: {ip_info.get('ip')}",
+                        category="ip",
+                    )
+                )
             if ip_info.get("is_cloud"):
-                all_signals.append(Signal(
-                    name="cloud_hosting",
-                    severity=Severity.info,
-                    weight=0.1,
-                    evidence=f"Cloud hosting: {ip_info.get('ip')} ({ip_info.get('asn_org', '')})",
-                    category="ip",
-                ))
+                all_signals.append(
+                    Signal(
+                        name="cloud_hosting",
+                        severity=Severity.info,
+                        weight=0.1,
+                        evidence=f"Cloud hosting: {ip_info.get('ip')} ({ip_info.get('asn_org', '')})",
+                        category="ip",
+                    )
+                )
 
-        # ESP detection
         origin_ip = _get_first_public_origin_ip(result.origin_hops)
         if origin_ip:
-            esp_info = _check_esp_origin(origin_ip, result.origin_hops)
+            esp_info = _check_esp_origin(origin_ip)
             if esp_info:
-                all_signals.append(Signal(
-                    name="esp_detected",
-                    severity=Severity.info,
-                    weight=0.1,
-                    evidence=f"Email sent via ESP: {esp_info.get('esp_name', 'unknown')} (IP: {origin_ip})",
-                    category="benign",
-                    signal_reduction=0.05,
-                ))
+                all_signals.append(
+                    Signal(
+                        name="esp_detected",
+                        severity=Severity.info,
+                        weight=0.1,
+                        evidence=(
+                            f"Email sent via ESP: {esp_info.get('esp_name', 'unknown')} "
+                            f"(IP: {origin_ip})"
+                        ),
+                        category="benign",
+                        signal_reduction=0.05,
+                    )
+                )
 
-        # Compute verdict
+        from_domain = (
+            result.parsed.from_addr.split("@")[-1]
+            if result.parsed.from_addr and "@" in result.parsed.from_addr
+            else ""
+        )
+        reply_to_domain = (
+            result.parsed.reply_to.split("@")[-1]
+            if result.parsed.reply_to and "@" in result.parsed.reply_to
+            else ""
+        )
+
         result.verdict_result = compute_verdict(
             signals=all_signals,
             ml_phish_prob=ml_phish_prob,
             auth_result=result.auth_result,
             origin_hops=result.origin_hops,
             errors=result.errors,
-            reply_to_domain=result.parsed.reply_to.split('@')[-1] if result.parsed.reply_to and '@' in result.parsed.reply_to else "",
-            from_domain=result.parsed.from_addr.split('@')[-1] if result.parsed.from_addr and '@' in result.parsed.from_addr else "",
+            reply_to_domain=reply_to_domain,
+            from_domain=from_domain,
         )
-    except Exception as e:
-        result.errors.append(f"Scoring error: {str(e)}")
+        result.all_signals = list(result.verdict_result.signals)
+    except Exception as exc:
+        result.errors.append(f"Scoring error: {exc}")
         result.verdict_result = compute_verdict([], 0.0, None, [], result.errors)
 
-    # 11. Build IOC graph
+    # 11. Build IOC graph (in-memory)
     try:
         build_ioc_graph(
             parsed=result.parsed,
@@ -600,13 +660,15 @@ def run_pipeline(raw_email: bytes, filename: str = "email.eml") -> PipelineResul
             domain_intel=result.domain_intel,
             verdict=result.verdict_result,
         )
-    except Exception as e:
-        result.errors.append(f"Graph build error: {str(e)}")
+    except Exception as exc:
+        result.errors.append(f"Graph build error: {exc}")
 
     # 12. Persist
+    snapshot = _build_summary_snapshot(result)
     try:
         with SessionLocal() as session:
             email = session.query(Email).filter_by(sha256=sha256).first()
+            is_new = email is None
             if not email:
                 email = Email(
                     sha256=sha256,
@@ -619,63 +681,53 @@ def run_pipeline(raw_email: bytes, filename: str = "email.eml") -> PipelineResul
                     verdict=result.verdict_result.verdict,
                     risk_score=result.verdict_result.score,
                     confidence=result.verdict_result.confidence,
-                    summary_json=result.verdict_result.to_dict(),
-                    received_at=datetime.utcnow(),
-                    raw_path=str(evidence_path),
+                    summary_json=snapshot,
+                    received_at=_utc_now_naive(),
+                    raw_path=str(evidence_path) if evidence_path else "",
                 )
                 session.add(email)
                 session.flush()
-
-                _persist_hops(session, email.id, result.origin_hops)
-                _persist_auth_result(session, email.id, result.auth_result)
-                _persist_iocs(
-                    session, email.id, result.parsed,
-                    result.origin_hops, result.ip_intel,
-                    result.url_results, result.domain_intel
-                )
-
-                from .graph.campaigns import _find_existing_campaign_by_shared_ioc
-                existing_campaign = _find_existing_campaign_by_shared_ioc(session, email)
-
-                if existing_campaign:
-                    email.campaign_id = existing_campaign.id
-                    _propagate_campaign_association(session, email, existing_campaign.id)
-                else:
-                    now = datetime.utcnow()
-                    campaign = Campaign(
-                        name=f"Campaign-{now.strftime('%Y%m%d%H%M%S')}",
-                        summary={'created_at': now.isoformat()},
-                    )
-                    session.add(campaign)
-                    session.flush()
-                    email.campaign_id = campaign.id
-                    _propagate_campaign_association(session, email, campaign.id)
             else:
                 email.verdict = result.verdict_result.verdict
                 email.risk_score = result.verdict_result.score
                 email.confidence = result.verdict_result.confidence
-                email.summary_json = result.verdict_result.to_dict()
+                email.summary_json = snapshot
 
-                _persist_hops(session, email.id, result.origin_hops)
-                _persist_auth_result(session, email.id, result.auth_result)
+            _persist_hops(session, email.id, result.origin_hops)
+            _persist_auth_result(session, email.id, result.auth_result)
+            _persist_iocs(
+                session,
+                email.id,
+                result.parsed,
+                result.origin_hops,
+                result.ip_intel,
+                result.url_results,
+                result.domain_intel,
+            )
+            session.flush()
 
-                if not email.campaign_id:
-                    from .graph.campaigns import _find_existing_campaign_by_shared_ioc
-                    campaign = _find_existing_campaign_by_shared_ioc(session, email)
-                    if campaign:
-                        email.campaign_id = campaign.id
-                        _propagate_campaign_association(session, email, campaign.id)
+            if not email.campaign_id:
+                from .graph.campaigns import _find_existing_campaign_by_shared_ioc
+
+                matched_campaign = _find_existing_campaign_by_shared_ioc(session, email)
+                if matched_campaign:
+                    email.campaign_id = matched_campaign.id
+                    _propagate_campaign_association(session, email, matched_campaign.id)
 
             session.commit()
             result.campaign_id = email.campaign_id
-    except Exception as e:
-        result.errors.append(f"Persistence error: {str(e)}")
+
+            if is_new:
+                write_audit_entry("ingest", sha256, "pipeline", db_session=session)
+    except Exception as exc:
+        result.errors.append(f"Persistence error: {exc}")
 
     return result
 
 
 def recluster_emails_into_campaigns(session, batch_size: int = 100) -> None:
     """Re-cluster all emails into campaigns based on shared IOCs."""
+    del batch_size
     from .graph.campaigns import find_campaigns
 
     session.query(Email).update({Email.campaign_id: None})
@@ -683,19 +735,13 @@ def recluster_emails_into_campaigns(session, batch_size: int = 100) -> None:
     session.commit()
 
     campaigns = find_campaigns(session_override=session)
-
     for campaign in campaigns:
         session.add(campaign)
         session.flush()
-
-        email_ids = campaign.summary.get('email_ids', []) if isinstance(campaign.summary, dict) else []
+        email_ids = campaign.summary.get("email_ids", []) if isinstance(campaign.summary, dict) else []
         for node in email_ids:
-            if isinstance(node, dict) and 'email_id' in node:
-                email_id = node['email_id']
-            else:
-                email_id = node
-            email = session.query(Email).filter(Email.id == email_id).first()
+            eid = node["email_id"] if isinstance(node, dict) and "email_id" in node else node
+            email = session.query(Email).filter(Email.id == eid).first()
             if email:
                 email.campaign_id = campaign.id
-
         session.commit()

@@ -7,6 +7,7 @@ from typing import Any
 
 from ..config import get_settings
 from ..schemas import Severity, Signal
+from ..utils.ip import is_private_ip
 
 # Severity multipliers for noisy-OR combination
 SEVERITY_MULTIPLIER = {
@@ -65,9 +66,14 @@ def calculate_risk_score(signals: list[Signal], ml_phish_prob: float = 0.0) -> f
         return 0.0
 
     # Separate positive signals from negative (reduction) signals
-    # Handle None explicitly (None means no reduction)
-    positive_signals = [s for s in signals if not hasattr(s, 'signal_reduction') or s.signal_reduction is None or s.signal_reduction <= 0]
-    reduction_signals = [s for s in signals if hasattr(s, 'signal_reduction') and s.signal_reduction is not None and s.signal_reduction > 0]
+    positive_signals = [
+        s for s in signals
+        if not hasattr(s, "signal_reduction") or s.signal_reduction is None or s.signal_reduction <= 0
+    ]
+    reduction_signals = [
+        s for s in signals
+        if hasattr(s, "signal_reduction") and s.signal_reduction is not None and s.signal_reduction > 0
+    ]
 
     # Noisy-OR combination for positive signals
     product = 1.0
@@ -133,29 +139,43 @@ def get_sub_label(signals: list[Signal], score: float) -> str:
 
     signal_names = {s.name for s in signals}
 
-    # Check for compromised account (SPF/DKIM pass but Reply-To differs)
-    if "reply_to_mismatch" in signal_names or "auth_reply_to_mismatch" in signal_names:
+    # Check for compromised account (SPF/DKIM pass or explicit reply_to_mismatch without auth fail)
+    auth_failed = "spf_fail" in signal_names or "dkim_fail" in signal_names
+    if not auth_failed and (
+        "reply_to_mismatch" in signal_names or "auth_reply_to_mismatch" in signal_names
+    ):
         return "compromised-account"
 
-    # Check for BEC patterns
-    bec_patterns = {"urgency_language", "payment_diversion", "gift_card_request",
-                    "credential_harvesting", "confidentiality_request"}
-    if signal_names & bec_patterns:
+    # Check for malware delivery first (dangerous attachments take precedence over invoice lure)
+    if signal_names & {"malicious_attachment", "dangerous_extension", "dangerous_attachment"}:
+        return "malware-delivery"
+
+    # Check for executive/brand impersonation or BEC
+    if signal_names & {"payment_diversion", "gift_card_request", "confidentiality_request"}:
         return "bec"
 
     # Check for authentication failures
-    if "spf_fail" in signal_names or "dkim_fail" in signal_names:
+    if auth_failed:
         return "spoofed"
 
-    # Check for executive impersonation
-    if "exec_impersonation" in signal_names:
+    # Check for impersonation
+    if signal_names & {
+        "exec_impersonation",
+        "exec_impersonation_free_mail",
+        "exec_impersonation_reply_to_mismatch",
+        "display_name_brand_mismatch",
+        "freemail_corporate_impersonation",
+    }:
         return "impersonation"
 
-    # Check for malware delivery
-    if "malicious_attachment" in signal_names or "dangerous_extension" in signal_names:
-        return "malware-delivery"
+    # Check for phishing indicators
+    phish_signals = {"lookalike_domain", "url_fake_login", "credential_harvesting", "ml_phishing_probability"}
+    if signal_names & phish_signals:
+        return "phishing"
 
-    # Default to phishing if high risk
+    if signal_names & {"urgency_language", "fake_invoice"}:
+        return "bec"
+
     return "phishing"
 
 
@@ -225,7 +245,7 @@ def determine_origin_assessment(
     public_hops = []
     for h in origin_hops:
         ip = h.get('from_ip') or h.get('ip', '')
-        if ip and not _is_private_ip(ip):
+        if ip and not is_private_ip(ip):
             public_hops.append(h)
 
     if not public_hops:
@@ -279,17 +299,6 @@ def determine_origin_assessment(
     return OriginAssessment.UNKNOWN.value, 0.5
 
 
-def _is_private_ip(ip: str) -> bool:
-    """Check if IP is private."""
-    if not ip:
-        return True
-    private_prefixes = ('10.', '172.16.', '172.17.', '172.18.', '172.19.', '172.20.',
-                        '172.21.', '172.22.', '172.23.', '172.24.', '172.25.', '172.26.',
-                        '172.27.', '172.28.', '172.29.', '172.30.', '172.31.', '192.168.',
-                        '127.', '169.254.', '100.64.')
-    return any(ip.startswith(p) for p in private_prefixes) or ip == '::1'
-
-
 def _deduplicate_signals(signals: list[Signal]) -> list[Signal]:
     """Deduplicate signals by (name, evidence) key, keeping highest weight."""
     seen: dict[tuple, Signal] = {}
@@ -336,13 +345,20 @@ def compute_verdict(
     if sub_label:
         verdict = f"{verdict} ({sub_label})"
 
-    # Get top 5 reasons
+    # Get top 5 reasons from positive signals (exclude reduction/benign signals)
     reasons = []
+    positive_for_reasons = [
+        s for s in signals
+        if not getattr(s, "signal_reduction", None) and s.severity != Severity.info
+    ]
     sorted_signals = sorted(
-        signals, key=lambda s: SEVERITY_MULTIPLIER.get(s.severity, 0) * s.weight, reverse=True
+        positive_for_reasons or signals,
+        key=lambda s: SEVERITY_MULTIPLIER.get(s.severity, 0) * s.weight,
+        reverse=True,
     )[:5]
     for sig in sorted_signals:
-        reasons.append(f"{sig.evidence} [{sig.severity}]")
+        sev_label = sig.severity.value if isinstance(sig.severity, Severity) else str(sig.severity)
+        reasons.append(f"{sig.evidence} [{sev_label}]")
 
     return VerdictResult(
         verdict=verdict,

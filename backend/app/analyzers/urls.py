@@ -5,11 +5,11 @@ import hashlib
 import mimetypes
 import re
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from bs4 import BeautifulSoup
 
-from ..config import get_settings
+from ..config import get_settings, load_brands
 from ..schemas import AnalyzerResult, Severity
 
 # ---------------------------------------------------------------------------
@@ -50,8 +50,15 @@ DANGEROUS_MIME_TYPES = {
 
 LOGIN_KEYWORDS = {
     "login", "signin", "sign-in", "verify", "authentication",
-    "account", "secure", "update", "password", "reset",
-    "confirm", "validate", "check", "validate-account",
+    "password", "reset-password", "confirm-account", "validate-account",
+}
+
+TRUSTED_AUTH_DOMAINS = {
+    "google.com", "microsoft.com", "amazon.com", "paypal.com", "apple.com",
+    "github.com", "gitlab.com", "nvidia.com", "supabase.com", "anthropic.com",
+    "outlook.com", "live.com", "proton.me", "protonmail.com",
+    "steampowered.com", "steamcommunity.com", "epicgames.com", "supercell.com",
+    "discord.com", "spotify.com", "netflix.com", "adobe.com", "cloudflare.com",
 }
 
 OPEN_REDIRECT_PARAMS = ["url", "redirect", "goto", "next", "return", "dest", "target", "link", "r", "u"]
@@ -112,15 +119,21 @@ class URLObj:
                 self.flags.append("anchor_mismatch")
 
         # Open redirect detection
+        query_params = parse_qs(parsed.query)
         for param in OPEN_REDIRECT_PARAMS:
-            if f"={param}" in self.url.lower() or f"?{param}=" in self.url.lower():
+            values = query_params.get(param, [])
+            if any(v.lower().startswith(("http://", "https://", "//")) for v in values):
                 self.flags.append("open_redirect")
+                break
 
         # Login/verification keywords with non-brand domain
-        if any(kw in self.url.lower() for kw in LOGIN_KEYWORDS):
-            # Check if it's a brand domain
-            brands = {"google.com", "microsoft.com", "amazon.com", "paypal.com", "apple.com"}
-            if not any(brand in host for brand in brands):
+        url_path_query = f"{parsed.path}?{parsed.query}".lower()
+        if any(kw in url_path_query for kw in LOGIN_KEYWORDS):
+            known_brands = TRUSTED_AUTH_DOMAINS | {f"{b}.com" for b in load_brands() if b}
+            hostname = (parsed.hostname or host).lower()
+            if hostname and not any(
+                hostname == brand or hostname.endswith(f".{brand}") for brand in known_brands
+            ):
                 self.flags.append("fake_login_page")
 
 
@@ -276,30 +289,26 @@ def analyze_urls_attachments(email) -> URLResult:
     """Analyze URLs and attachments from a parsed email."""
     res = URLResult()
 
-    # Extract links from HTML body
-    html = getattr(email, 'body_html', '') or ''
-    text = getattr(email, 'body_text', '') or ''
+    html = getattr(email, "body_html", "") or ""
+    text = getattr(email, "body_text", "") or ""
     res.links = extract_links(html, text)
 
-    # Extract URLs from text body as well
-    raw_text_urls = []
-    if text:
-        bare_url_re = re.compile(r'https?://[^\s<>"\'()]+', re.IGNORECASE)
-        for m in bare_url_re.finditer(text):
-            url = m.group(0)
-            if not any(link_item["url"] == url for link_item in res.links):
-                raw_text_urls.append(url)
-
-    for url in raw_text_urls:
-        obj = URLObj(url)
-        res.links.append({
-            "url": url,
-            "anchor_text": "",
-            "flags": obj.flags,
-        })
-
-    # Add signals for suspicious URLs
     for link in res.links:
+        parsed_link = urlparse(link["url"])
+        link["domain"] = (parsed_link.hostname or parsed_link.netloc or "").lower()
+        link["is_suspicious"] = bool(
+            set(link["flags"])
+            & {
+                "shortener",
+                "ip_literal_host",
+                "fake_login_page",
+                "open_redirect",
+                "anchor_mismatch",
+                "punycode",
+                "at_symbol",
+                "dangerous_uri",
+            }
+        )
         for flag in link["flags"]:
             if flag == "shortener":
                 res.add_signal(
@@ -320,9 +329,9 @@ def analyze_urls_attachments(email) -> URLResult:
             elif flag == "fake_login_page":
                 res.add_signal(
                     name="url_fake_login",
-                    severity=Severity.high,
-                    weight=1.0,
-                    evidence=f"Potential fake login page: {link['url']}",
+                    severity=Severity.low,
+                    weight=0.35,
+                    evidence=f"Login/verification link on external domain: {link['url']}",
                     category="url",
                 )
             elif flag == "open_redirect":
@@ -333,27 +342,44 @@ def analyze_urls_attachments(email) -> URLResult:
                     evidence=f"Open redirect parameter: {link['url']}",
                     category="url",
                 )
+            elif flag == "anchor_mismatch":
+                res.add_signal(
+                    name="url_anchor_mismatch",
+                    severity=Severity.high,
+                    weight=0.85,
+                    evidence=f"Link anchor text mismatches URL: {link['url']}",
+                    category="url",
+                )
+            elif flag == "dangerous_uri":
+                res.add_signal(
+                    name="url_dangerous_uri",
+                    severity=Severity.high,
+                    weight=0.9,
+                    evidence=f"Dangerous URI scheme: {link['url'][:80]}",
+                    category="url",
+                )
 
-    # Extract attachments (need to handle differently for Pydantic model)
-    # Since ParsedEmail stores attachment dicts, we analyze them here
-    raw_attachments = getattr(email, 'attachments', []) or []
-
+    raw_attachments = getattr(email, "attachments", []) or []
     for att in raw_attachments:
-        filename = att.get('filename', '')
-        content_type = att.get('content_type', '')
-        sha256 = att.get('sha256', '')
-        flags = att.get('flags', [])
-
+        filename = att.get("filename", "")
+        content_type = att.get("content_type", "")
+        sha256 = att.get("sha256", "")
+        flags = att.get("flags", [])
+        is_dangerous = any(
+            "dangerous_ext" in f or "double_extension" in f or "mime_mismatch" in f
+            for f in flags
+        )
         res.attachments.append({
             "filename": filename,
             "content_type": content_type,
+            "size": att.get("size", 0),
             "sha256": sha256,
             "flags": flags,
+            "is_dangerous": is_dangerous,
         })
 
-        # Add signals for dangerous attachments
         for flag in flags:
-            if 'dangerous_ext' in flag or 'double_extension' in flag:
+            if "dangerous_ext" in flag or "double_extension" in flag:
                 res.add_signal(
                     name="dangerous_attachment",
                     severity=Severity.high,
@@ -361,7 +387,7 @@ def analyze_urls_attachments(email) -> URLResult:
                     evidence=f"Attachment has {flag}: {filename}",
                     category="attachment",
                 )
-            elif 'mime_mismatch' in flag:
+            elif "mime_mismatch" in flag:
                 res.add_signal(
                     name="attachment_mime_mismatch",
                     severity=Severity.med,
@@ -370,8 +396,8 @@ def analyze_urls_attachments(email) -> URLResult:
                     category="attachment",
                 )
 
-    # Collect flags
-    res.url_flags = list(set(flag for link_item in res.links for flag in link_item["flags"]))
-    res.attachment_flags = list(set(flag for attachment in res.attachments for flag in attachment["flags"]))
+    res.url_flags = list({flag for link_item in res.links for flag in link_item["flags"]})
+    res.attachment_flags = list({flag for attachment in res.attachments for flag in attachment["flags"]})
+    res.details = {"links": res.links, "attachments": res.attachments}
 
     return res

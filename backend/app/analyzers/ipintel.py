@@ -8,7 +8,8 @@ from typing import Any
 
 import requests
 
-from ..config import get_settings, load_json, load_ip_fixtures
+from ..config import get_settings, load_ip_fixtures, load_json
+from ..utils.ip import is_private_ip
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -212,42 +213,15 @@ def geoip_lookup_online(ip: str) -> dict[str, Any] | None:
     return None
 
 
+@lru_cache(maxsize=512)
 def reverse_dns(ip: str) -> str | None:
     """Get PTR record for IP."""
+    if _is_offline_mode():
+        return None
     try:
         return socket.gethostbyaddr(ip)[0]
     except Exception:
         return None
-
-
-def is_private_ip(ip: str) -> bool:
-    """Check if IP is private (RFC1918, loopback, link-local, CGNAT).
-
-    Note: TEST-NET ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) are
-    documentation ranges per RFC 5737 and should be treated as public for testing purposes.
-    """
-    import ipaddress
-    # Documentation ranges that should be treated as public
-    DOC_NETWORKS = [
-        ipaddress.IPv4Network("192.0.2.0/24"),   # TEST-NET-1
-        ipaddress.IPv4Network("198.51.100.0/24"), # TEST-NET-2
-        ipaddress.IPv4Network("203.0.113.0/24"),  # TEST-NET-3
-        ipaddress.IPv6Network("2001:db8::/32"),  # documentation
-    ]
-    try:
-        addr = ipaddress.ip_address(ip)
-        # Check if in documentation range first (treated as public)
-        for net in DOC_NETWORKS:
-            if addr in net:
-                return False
-        return (
-            addr.is_private
-            or addr.is_loopback
-            or addr.is_link_local
-            or (addr.version == 4 and addr in ipaddress.IPv4Network("100.64.0.0/10"))
-        )
-    except Exception:
-        return False  # Unknown format, treat as public
 
 
 def analyze_ip(ip: str) -> dict[str, Any]:
@@ -289,7 +263,10 @@ def analyze_ip(ip: str) -> dict[str, Any]:
                 "is_private": False,
                 "geo": {
                     "country": ip_data.get("country"),
-                    "country_code": ip_data.get("country_code") or (ip_data.get("country", "")[:2] if ip_data.get("country") else ""),
+                    "country_code": (
+                        ip_data.get("country_code")
+                        or (ip_data.get("country", "")[:2] if ip_data.get("country") else "")
+                    ),
                     "region": ip_data.get("region"),
                     "city": ip_data.get("city"),
                     "lat": ip_data.get("lat"),

@@ -33,33 +33,39 @@ MODEL_PATH = (
 # Urgency patterns (weight-based, not all triggers high severity)
 # In legitimate newsletters, "today" is common and not urgent
 URGENCY_KEYWORDS = {
-    "urgent", "urgent!", "asap", "immediately", "right away",
-    "within 24 hours", "24 hours", "deadline", "expire", "limited time",
+    r"\burgent\b", r"\basap\b", r"\bimmediately\b", r"\bright away\b",
+    r"\bwithin 24 hours\b", r"\bdeadline\b", r"\blimited time\b",
+    r"\baccount will be suspended\b",
 }
 
 # Payment diversion patterns
 PAYMENT_REDIRECTION_KEYWORDS = {
-    "change.*bank.*account", "new.*account.*number", "updated.*iban",
-    "new.*iban", "bank.*details.*changed", "swift.*updated",
+    r"change.*bank.*account", r"new.*account.*number", r"updated.*iban",
+    r"new.*iban", r"bank.*details.*changed", r"swift.*updated",
 }
 
 # Gift card / wire transfer patterns
 GIFT_CARD_PATTERNS = {
-    "gift.*card", "wire.*transfer", "transfer.*funds",
-    "send.*money", "western.*union", "moneygram",
+    r"gift.*card", r"wire.*transfer", r"transfer.*funds",
+    r"send.*money", r"western.*union", r"moneygram",
 }
 
 # Credential harvesting patterns
 CREDENTIAL_PATTERNS = {
-    "verify.*password", "confirm.*login", "unusual.*sign.?in",
-    "account.*access", "security.*alert", "click.*to.*verify",
-    "reset.*your.*password", "confirm.*account",
+    r"verify.*password", r"confirm.*login", r"unusual.*sign.?in",
+    r"account.*(?:suspended|locked|compromised|restricted)",
+    r"security.*alert.*(?:verify|click|confirm|login)",
+    r"click.*to.*verify", r"reset.*your.*password", r"confirm.*account",
 }
 
-# Invoice / purchase order patterns
+# Invoice / purchase order patterns (tuples of pattern, weight)
 INVOICE_PATTERNS = {
-    "invoice", "purchase.*order", "po#", "po \\d+", "billing",
-    "payment.*overdue", "outstanding.*invoice",
+    r"\binvoice\b": 0.15,
+    r"purchase.*order": 0.2,
+    r"po#": 0.2,
+    r"po \d+": 0.2,
+    r"payment.*overdue": 0.7,
+    r"outstanding.*invoice": 0.7,
 }
 
 
@@ -140,12 +146,12 @@ def detect_invoice_patterns_signals(text: str) -> list[Signal]:
     """Detect fake invoice / purchase order patterns."""
     signals = []
     text_lower = text.lower()
-    for pattern in INVOICE_PATTERNS:
+    for pattern, weight in INVOICE_PATTERNS.items():
         if re.search(pattern, text_lower, re.IGNORECASE):
             signals.append(Signal(
                 name="fake_invoice",
                 severity=Severity.high,
-                weight=0.8,
+                weight=weight,
                 evidence=f"Invoice/purchase order language: '{pattern}'",
                 category="bec",
             ))
@@ -157,58 +163,58 @@ def detect_exec_impersonation(
 ) -> list[Signal]:
     """Detect executive impersonation: display name matches exec, address is external/free-mail."""
     signals = []
-    execs = load_execs()
+    if not display_name or not display_name.strip():
+        return signals
 
+    execs = load_execs()
     if not execs:
         return signals
 
-    # Check if display name contains an executive name
-    display_lower = display_name.lower() if display_name else ""
+    display_lower = display_name.strip().lower()
     exec_found = None
     for exec_name in execs:
-        # Match partial names (e.g., "joseph" matches "Joseph Miller")
-        if exec_name.lower() in display_lower or display_lower in exec_name.lower():
+        exec_lower = exec_name.strip().lower()
+        if not exec_lower:
+            continue
+        if re.search(rf"\b{re.escape(exec_lower)}\b", display_lower):
             exec_found = exec_name
             break
 
-    if exec_found:
-        # Check if sender address is external or free-mail
-        if from_addr:
-            from_domain = from_addr.split("@")[-1] if "@" in from_addr else ""
-            # Free email providers
-            free_providers = {
-                "gmail.com", "yahoo.com", "outlook.com", "hotmail.com",
-                "aol.com", "icloud.com", "protonmail.com", "mail.com",
-            }
+    if exec_found and from_addr:
+        from_domain = from_addr.split("@")[-1].lower() if "@" in from_addr else ""
+        free_providers = {
+            "gmail.com", "yahoo.com", "outlook.com", "hotmail.com",
+            "aol.com", "icloud.com", "protonmail.com", "mail.com",
+        }
 
-            if from_domain in free_providers:
+        if from_domain in free_providers:
+            signals.append(
+                Signal(
+                    name="exec_impersonation_free_mail",
+                    severity=Severity.high,
+                    weight=0.9,
+                    evidence=(
+                        f"Display name '{display_name}' matches exec "
+                        f"'{exec_found}' but uses free email {from_domain}"
+                    ),
+                    category="bec",
+                )
+            )
+        elif reply_to and "@" in reply_to:
+            reply_domain = reply_to.split("@")[-1].lower()
+            if reply_domain and reply_domain != from_domain:
                 signals.append(
                     Signal(
-                        name="exec_impersonation_free_mail",
+                        name="exec_impersonation_reply_to_mismatch",
                         severity=Severity.high,
-                        weight=0.9,
+                        weight=0.85,
                         evidence=(
-                            f"Display name '{display_name}' matches exec "
-                            f"'{exec_found}' but uses free email {from_domain}"
+                            f"Executive impersonation: display name "
+                            f"'{display_name}' with mismatched Reply-To"
                         ),
                         category="bec",
                     )
                 )
-            elif reply_to:
-                reply_domain = reply_to.split("@")[-1] if "@" in reply_to else ""
-                if reply_domain != from_domain:
-                    signals.append(
-                        Signal(
-                            name="exec_impersonation_reply_to_mismatch",
-                            severity=Severity.high,
-                            weight=0.85,
-                            evidence=(
-                                f"Executive impersonation: display name "
-                                f"'{display_name}' with mismatched Reply-To"
-                            ),
-                            category="bec",
-                        )
-                    )
 
     return signals
 
@@ -275,56 +281,52 @@ def analyze_content(subject: str, body_text: str, body_html: str,
                 res.probabilities = {cls: float(p) for cls, p in zip(classes, probs)}
                 ml_result = res.label
 
-                # Get top contributing terms
+                # Get top contributing terms weighted by class coefficient when available
                 feature_names = vectorizer.get_feature_names_out()
-                if hasattr(X, 'toarray'):
-                    X_dense = X.toarray()[0]
+                X_dense = X.toarray()[0] if hasattr(X, "toarray") else X
+                if hasattr(classifier, "coef_") and classifier.coef_.shape[0] >= 1:
+                    pred_idx = int(probs.argmax())
+                    coef_idx = 0 if classifier.coef_.shape[0] == 1 else pred_idx
+                    contrib = X_dense * classifier.coef_[coef_idx]
+                    top_indices = contrib.argsort()[-15:][::-1]
                 else:
-                    X_dense = X.toarray() if hasattr(X, 'toarray') else X
-                top_indices = X_dense.argsort()[-10:][::-1]
-                res.top_terms = [
-                    feature_names[i]
-                    for i in top_indices
-                    if feature_names[i] in combined_text.lower()
-                ][:5]
+                    top_indices = X_dense.argsort()[-15:][::-1]
+
+                cleaned_terms: list[str] = []
+                for idx in top_indices:
+                    if X_dense[idx] <= 0:
+                        continue
+                    term = str(feature_names[idx]).split("__", 1)[-1].strip()
+                    if term and term not in cleaned_terms and term.lower() in combined_text.lower():
+                        cleaned_terms.append(term)
+                    if len(cleaned_terms) >= 6:
+                        break
+                res.top_terms = cleaned_terms
     except Exception:
         pass
 
     # If no ML model or failed, set default
-    if not res.label:
+    if not res.probabilities:
         res.label = "legitimate"
         res.probabilities = {"legitimate": 0.5, "phishing": 0.3, "spam": 0.2}
 
     # BEC / Social Engineering Detection
-    all_bec_signals = []
+    raw_bec_signals = (
+        detect_urgency_signals(combined_text)
+        + detect_payment_diversion_signals(combined_text)
+        + detect_gift_card_signals(combined_text)
+        + detect_credential_harvesting_signals(combined_text)
+        + detect_invoice_patterns_signals(combined_text)
+        + detect_exec_impersonation(display_name, from_addr, reply_to)
+        + detect_confidentiality_requests(combined_text)
+    )
 
-    # Urgency language
-    urgency_signals = detect_urgency_signals(combined_text)
-    all_bec_signals.extend(urgency_signals)
-
-    # Payment diversion
-    payment_signals = detect_payment_diversion_signals(combined_text)
-    all_bec_signals.extend(payment_signals)
-
-    # Gift card / wire transfer
-    gift_signals = detect_gift_card_signals(combined_text)
-    all_bec_signals.extend(gift_signals)
-
-    # Credential harvesting
-    cred_signals = detect_credential_harvesting_signals(combined_text)
-    all_bec_signals.extend(cred_signals)
-
-    # Fake invoice patterns
-    invoice_signals = detect_invoice_patterns_signals(combined_text)
-    all_bec_signals.extend(invoice_signals)
-
-    # Executive impersonation
-    exec_signals = detect_exec_impersonation(display_name, from_addr, reply_to)
-    all_bec_signals.extend(exec_signals)
-
-    # Confidentiality requests
-    conf_signals = detect_confidentiality_requests(combined_text)
-    all_bec_signals.extend(conf_signals)
+    # Deduplicate by signal name so repeated urgency/invoice keywords don't stack artificially
+    dedup_bec: dict[str, Signal] = {}
+    for sig in raw_bec_signals:
+        if sig.name not in dedup_bec or sig.weight > dedup_bec[sig.name].weight:
+            dedup_bec[sig.name] = sig
+    all_bec_signals = list(dedup_bec.values())
 
     # Add signals to result
     for sig in all_bec_signals:
@@ -339,16 +341,14 @@ def analyze_content(subject: str, body_text: str, body_html: str,
     # Build bec_patterns list for UI
     res.bec_patterns = [{"type": s.name, "evidence": s.evidence} for s in all_bec_signals]
 
-    # Add ML probability signal if phishing detected (threshold: 0.60 for signal, 0.80+ for high severity)
-    # Handle numpy string keys in probabilities dict
+    # Add ML probability signal if phishing detected (threshold: 0.72 for signal, 0.85+ for high severity)
     probs = res.probabilities
     phishing_key = next((k for k in probs.keys() if str(k) == "phishing"), None)
     phishing_prob = float(probs.get(phishing_key, 0.0)) if phishing_key else 0.0
-    if ml_result == "phishing" or phishing_prob > 0.60:
-        # Determine severity based on probability
-        if phishing_prob >= 0.80:
+    if ml_result == "phishing" and phishing_prob > 0.72:
+        if phishing_prob >= 0.85:
             severity = Severity.high
-        elif phishing_prob >= 0.70:
+        elif phishing_prob >= 0.78:
             severity = Severity.med
         else:
             severity = Severity.low
@@ -356,7 +356,7 @@ def analyze_content(subject: str, body_text: str, body_html: str,
         res.add_signal(
             name="ml_phishing_probability",
             severity=severity,
-            weight=min(0.9, phishing_prob),  # Cap weight at 0.9
+            weight=min(0.75, phishing_prob * 0.8),
             evidence=f"ML model detected phishing with probability {phishing_prob:.2f}",
             category="ml",
         )
@@ -391,6 +391,7 @@ def train_model(data_dir: str | Path = None, model_path: str | Path = None) -> d
         recall_score,
     )
     from sklearn.model_selection import train_test_split
+    from sklearn.pipeline import FeatureUnion
 
     if data_dir is None:
         data_dir = Path(get_settings().data_dir) if hasattr(
@@ -478,13 +479,27 @@ def train_model(data_dir: str | Path = None, model_path: str | Path = None) -> d
             texts, labels, test_size=0.2, random_state=42, stratify=labels
         )
 
-    # TF-IDF Vectorizer
-    vectorizer = TfidfVectorizer(
-        ngram_range=(1, 2),
-        max_features=5000,
-        lowercase=True,
-        stop_words='english',
-    )
+    # TF-IDF Vectorizer (word 1-2 grams + char 3-5 grams per CLAUDE.md 6.7)
+    vectorizer = FeatureUnion([
+        (
+            "word",
+            TfidfVectorizer(
+                ngram_range=(1, 2),
+                max_features=4000,
+                lowercase=True,
+                stop_words="english",
+            ),
+        ),
+        (
+            "char",
+            TfidfVectorizer(
+                analyzer="char_wb",
+                ngram_range=(3, 5),
+                max_features=4000,
+                lowercase=True,
+            ),
+        ),
+    ])
 
     X_train = vectorizer.fit_transform(texts_train)
     X_test = vectorizer.transform(texts_test)
@@ -542,31 +557,55 @@ def train_model(data_dir: str | Path = None, model_path: str | Path = None) -> d
 
 
 def _get_synthetic_data() -> tuple[list[str], list[str]]:
-    """Generate synthetic training data for fallback model."""
-    # Legitimate emails
+    """Generate balanced synthetic training data for fallback model."""
     legitimate = [
         "Dear Customer, Thank you for your purchase. Your order has been shipped.",
-        "Team meeting scheduled for tomorrow at 10 AM. Please review the agenda.",
+        "Team meeting scheduled for tomorrow at 10 AM. Please review the agenda in Conference Room B.",
         "Your subscription has been renewed successfully. Thank you for being a customer.",
-        "Monthly report: Sales increased by 15% this quarter. See attached details.",
-        "Invoice attached for your records. Payment due within 30 days.",
-        "Welcome to our service! Here are the getting started guides.",
+        "Monthly report: Sales increased by 15% this quarter. See attached summary.",
+        "Your receipt for order #48291 is available in your billing portal.",
+        "Welcome to our service! Here are the getting started guides and documentation.",
         "Your package has been delivered. Tracking number: 123456789.",
-        "Conference call scheduled for Thursday. Dial-in details below.",
+        "Conference call scheduled for Thursday. Dial-in details and slides are below.",
+        "Daily Tech Brief: AI developments, cybersecurity research, and developer productivity.",
+        "Quarterly planning meeting reminder: please bring Q3 metrics and Q4 roadmap.",
+        "Your NVIDIA account password was changed. If you made this change, no further action is needed.",
+        "Your paused Supabase project has been inactive for 90 days. Visit your dashboard to resume.",
+        "Community quiz challenge: answer 5 technical questions to win developer swag.",
+        "GitHub: A new personal access token was added to your account.",
+        "Weekly digest: 4 pull requests merged and 2 issues closed in your repository.",
+        "Hi Sarah, can we move our 1:1 sync from 2pm to 3pm this Wednesday?",
+        "Your flight itinerary and boarding pass for Friday are confirmed.",
+        "Thank you for attending today's webinar. Recording and slides are attached.",
+        "Cloud billing statement for November is ready. No action required if autopay is enabled.",
+        "Release notes v2.4.0: bug fixes, performance improvements, and updated API docs.",
     ]
 
-    # Phishing emails
     phishing = [
-        "URGENT: Your account will be suspended. Verify now at secure-login.verify.com",
-        "UNUSUAL SIGN-IN DETECTED. Click to verify your password immediately.",
-        "Account access issue reported. Update your credentials to prevent suspension.",
-        "Payment failed - update your card details in the portal now.",
-        "Security alert: Sign-in from unknown location. Confirm this was you.",
-        "Your invoice has failed to process. Update banking details attached.",
-        "Gift card required for verification. Contact support with card details.",
-        "Wire transfer needed for immediate processing. Send to provided account.",
-        "Limited time offer: Verify your account to receive bonus points.",
-        "Password reset required. Click link to secure your account now.",
+        "URGENT: Your account will be suspended within 24 hours. Verify now at hdfc-secure-login.com.",
+        "UNUSUAL SIGN-IN DETECTED. Click to verify your password immediately or lose access.",
+        "Account access issue reported. Update your credentials immediately to prevent suspension.",
+        "Payment failed - update your credit card details in our verification portal now.",
+        "Security alert: Sign-in from unknown location. Confirm your account at amazon-verify-account.com.",
+        "Your invoice has failed to process. Open the attached invoice.pdf.exe and update banking details.",
+        "Gift card required for urgent client verification. Buy $500 iTunes cards and send codes ASAP.",
+        "Wire transfer of $250,000 needed immediately. "
+        "Banking details changed, use new IBAN and keep confidential.",
+        "Limited time offer: Verify your bank account within 24 hours to avoid suspension.",
+        "Password reset required immediately. Click link to confirm your login credentials now.",
+        "Action required: Your mailbox quota is full. "
+        "Re-authenticate your password to continue receiving mail.",
+        "I am in a meeting and cannot talk right now. "
+        "Process this urgent wire transfer and keep it confidential.",
+        "Dear Valued Customer, unusual activity detected on your HDFC Bank account. Verify login details.",
+        "Failure to update your account will result in permanent service interruption. "
+        "Visit service-update.net.",
+        "Mandatory security protocol update: verify your credentials immediately at external portal.",
+        "Outstanding invoice #INV-9921 overdue. Download attached .docm macro document to remit payment.",
+        "CEO request: Do not share with anyone, need urgent transfer funds to updated vendor SWIFT.",
+        "Exclusive dark web market offer, bitcoin only, contact on torchat for batch pricing.",
+        "Your PayPal account has been limited. Confirm identity and SSN to restore access.",
+        "HR payroll update: change of bank account details required before Friday disbursement.",
     ]
 
     texts = legitimate + phishing

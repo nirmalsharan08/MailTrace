@@ -1,18 +1,59 @@
-"""GET /api/emails, /api/emails/{id}, /api/emails/{id}/trace endpoints per CLAUDE.md section 9."""
+"""Case, email detail, trace, stats, and audit endpoints per CLAUDE.md section 9."""
 from __future__ import annotations
 
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import desc, func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from ..config import get_settings
 from ..db import get_db
 from ..forensics import get_audit_entries, mask_email_address, verify_audit_chain
 from ..models import AuthResult, Email, Hop
+from ..utils.ip import is_private_ip
+from ..utils.pii import maybe_mask_pii
 
 router = APIRouter(prefix="/api", tags=["cases"])
+
+
+def _find_email(db: Session, email_id: str) -> Email | None:
+    if email_id.isdigit():
+        return db.query(Email).filter(Email.id == int(email_id)).first()
+    return db.query(Email).filter(Email.sha256 == email_id).first()
+
+
+def _format_hop_from_orm(hop: Hop, snapshot_hop: dict[str, Any] | None = None) -> dict[str, Any]:
+    geo = hop.geo_json or {}
+    snap = snapshot_hop or {}
+    lat = geo.get("location", {}).get("lat") if isinstance(geo.get("location"), dict) else geo.get("lat")
+    lon = geo.get("location", {}).get("lon") if isinstance(geo.get("location"), dict) else geo.get("lon")
+
+    return {
+        "index": hop.index,
+        "from_host": hop.from_host,
+        "from_ip": hop.from_ip,
+        "from_rdns": snap.get("from_rdns", ""),
+        "by_host": hop.by_host,
+        "protocol": snap.get("protocol", ""),
+        "timestamp": hop.timestamp.isoformat() if hop.timestamp else snap.get("timestamp"),
+        "timestamp_str": snap.get("timestamp_str", ""),
+        "is_private": hop.is_private,
+        "is_trusted": hop.is_trusted,
+        "is_suspicious": bool(snap.get("is_suspicious", False)),
+        "is_tor_exit": bool(geo.get("is_tor_exit", snap.get("is_tor_exit", False))),
+        "is_vpn_proxy": bool(geo.get("is_vpn_proxy", snap.get("is_vpn_proxy", False))),
+        "is_cloud": bool(geo.get("is_cloud", snap.get("is_cloud", False))),
+        "geo_json": geo,
+        "country": geo.get("country", ""),
+        "region": geo.get("region", ""),
+        "city": geo.get("city", ""),
+        "lat": lat,
+        "lon": lon,
+        "asn": geo.get("asn", ""),
+        "asn_org": geo.get("asn_org", ""),
+        "isp": geo.get("isp", ""),
+    }
 
 
 @router.get("/emails", response_model=list[dict[str, Any]])
@@ -24,52 +65,43 @@ async def list_emails(
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ):
-    """
-    List analyzed emails with filters.
-
-    Filters:
-    - verdict: legitimate, suspicious, likely phishing, high-risk
-    - min_score: minimum risk score (0-100)
-    - campaign_id: filter by campaign
-    - limit/offset: pagination
-    """
-    query = db.query(Email).order_by(desc(Email.received_at))
+    """List analyzed emails with optional filters."""
+    query = db.query(Email).options(joinedload(Email.hops)).order_by(desc(Email.received_at))
 
     if verdict:
-        # Support searching for compound verdicts
         query = query.filter(Email.verdict.startswith(verdict))
-
     if min_score is not None:
         query = query.filter(Email.risk_score >= min_score)
-
     if campaign_id is not None:
         query = query.filter(Email.campaign_id == campaign_id)
 
-    query = query.offset(offset).limit(limit)
-
+    settings = get_settings()
     results = []
-    for email in query.all():
-        settings = get_settings()
-        # Use from_display if available, otherwise fall back to from_addr
+    for email in query.offset(offset).limit(limit).all():
         sender_display = email.from_display or email.from_addr
-        entry = {
+        origin_country = None
+        for hop in sorted(email.hops, key=lambda h: h.index or 0):
+            if hop.from_ip and not is_private_ip(hop.from_ip) and hop.geo_json:
+                c = hop.geo_json.get("country")
+                if c and c not in ("Unknown", ""):
+                    origin_country = c
+                    break
+
+        entry: dict[str, Any] = {
             "id": email.id,
             "sha256": email.sha256,
             "received_at": email.received_at.isoformat() if email.received_at else None,
-            "subject": email.subject,
-            "from_display": (
-                mask_email_address(sender_display) if settings.mask_pii else sender_display
-            ),
-            "from_addr": (
-                mask_email_address(email.from_addr) if settings.mask_pii else email.from_addr
-            ),
-            "return_path": email.return_path,
-            "reply_to": mask_email_address(email.reply_to) if settings.mask_pii else email.reply_to,
+            "subject": maybe_mask_pii(email.subject) if settings.mask_pii else email.subject,
+            "from_display": maybe_mask_pii(sender_display) if settings.mask_pii else sender_display,
+            "from_addr": mask_email_address(email.from_addr) if email.from_addr else "",
+            "return_path": mask_email_address(email.return_path) if email.return_path else "",
+            "reply_to": mask_email_address(email.reply_to) if email.reply_to else "",
             "message_id": email.message_id,
             "verdict": email.verdict,
             "risk_score": email.risk_score,
             "confidence": email.confidence,
             "campaign_id": email.campaign_id,
+            "origin_country": origin_country,
         }
         if email.summary_json:
             entry["summary"] = email.summary_json
@@ -79,44 +111,22 @@ async def list_emails(
 
 
 @router.get("/emails/{email_id}", response_model=dict[str, Any])
-async def get_email(
-    email_id: str,
-    db: Session = Depends(get_db),
-):
-    """
-    Get full details for a specific email.
-
-    email_id can be either:
-    - integer ID from the database
-    - SHA-256 hash of the email content
-    """
-    settings = get_settings()
-
-    # Query by ID or SHA-256
-    if email_id.isdigit():
-        email = db.query(Email).filter(Email.id == int(email_id)).first()
-    else:
-        email = db.query(Email).filter(Email.sha256 == email_id).first()
-
+async def get_email(email_id: str, db: Session = Depends(get_db)):
+    """Get full forensic details for a specific email by ID or SHA-256."""
+    email = _find_email(db, email_id)
     if not email:
         raise HTTPException(status_code=404, detail=f"Email not found: {email_id}")
 
-    # Get hops
-    hops = db.query(Hop).filter(Hop.email_id == email.id).order_by(Hop.index).all()
-    hops_data = []
-    for hop in hops:
-        hops_data.append({
-            "index": hop.index,
-            "from_host": hop.from_host,
-            "from_ip": hop.from_ip,
-            "by_host": hop.by_host,
-            "timestamp": hop.timestamp.isoformat() if hop.timestamp else None,
-            "is_private": hop.is_private,
-            "is_trusted": hop.is_trusted,
-            "geo_json": hop.geo_json,
-        })
+    settings = get_settings()
+    summary = email.summary_json if isinstance(email.summary_json, dict) else {}
+    snap_hops = summary.get("origin_hops", [])
 
-    # Get auth result
+    hops = db.query(Hop).filter(Hop.email_id == email.id).order_by(Hop.index).all()
+    hops_data = [
+        _format_hop_from_orm(hop, snap_hops[i] if i < len(snap_hops) else None)
+        for i, hop in enumerate(hops)
+    ]
+
     auth = db.query(AuthResult).filter(AuthResult.email_id == email.id).first()
     auth_data = None
     if auth:
@@ -136,23 +146,34 @@ async def get_email(
             "flags": auth.flags,
         }
 
-    # Load summary from JSON
-    summary = {}
-    if email.summary_json:
-        summary = email.summary_json if isinstance(email.summary_json, dict) else email.summary_json
+    parsed_snap = summary.get("parsed") if isinstance(summary.get("parsed"), dict) else {}
+    reasons = summary.get("reasons", [])
+    signals = summary.get("signals", [])
 
-    result = {
+    if settings.mask_pii:
+        reasons = [maybe_mask_pii(r) for r in reasons]
+        signals = [
+            {**s, "evidence": maybe_mask_pii(s.get("evidence", ""))}
+            for s in signals
+            if isinstance(s, dict)
+        ]
+
+    return {
         "id": email.id,
         "sha256": email.sha256,
         "received_at": email.received_at.isoformat() if email.received_at else None,
-        "subject": email.subject,
-        "from_display": mask_email_address(email.from_display) if settings.mask_pii else (email.from_display or email.from_addr),
-        "from_addr": mask_email_address(email.from_addr) if settings.mask_pii else email.from_addr,
-        "return_path": email.return_path,
-        "reply_to": mask_email_address(email.reply_to) if settings.mask_pii else email.reply_to,
+        "subject": maybe_mask_pii(email.subject) if settings.mask_pii else email.subject,
+        "from_display": (
+            maybe_mask_pii(email.from_display or email.from_addr)
+            if settings.mask_pii
+            else (email.from_display or email.from_addr)
+        ),
+        "from_addr": mask_email_address(email.from_addr) if email.from_addr else "",
+        "return_path": mask_email_address(email.return_path) if email.return_path else "",
+        "reply_to": mask_email_address(email.reply_to) if email.reply_to else "",
         "message_id": email.message_id,
-        "to": email.to if hasattr(email, 'to') else "",
-        "cc": email.cc if hasattr(email, 'cc') else "",
+        "to": maybe_mask_pii(parsed_snap.get("to", "")) if settings.mask_pii else parsed_snap.get("to", ""),
+        "cc": maybe_mask_pii(parsed_snap.get("cc", "")) if settings.mask_pii else parsed_snap.get("cc", ""),
         "raw_path": email.raw_path,
         "verdict": email.verdict,
         "risk_score": email.risk_score,
@@ -161,100 +182,53 @@ async def get_email(
         "hops": hops_data,
         "auth": auth_data,
         "summary": summary,
-        "trace_confidence": summary.get("trace_confidence", 0.5) if isinstance(summary, dict) else 0.5,
-        "origin_assessment": (
-                summary.get("origin_assessment", "unknown")
-                if isinstance(summary, dict)
-                else "unknown"
-            ),
-        "origin_confidence": summary.get("origin_confidence", 0) if isinstance(summary, dict) else 0,
-        "reasons": summary.get("reasons", []) if isinstance(summary, dict) else [],
+        "trace_confidence": summary.get("trace_confidence", 0.5),
+        "origin_assessment": summary.get("origin_assessment", "unknown"),
+        "origin_confidence": summary.get("origin_confidence", 0),
+        "reasons": reasons,
+        "signals": signals,
+        "ip_intel": summary.get("ip_intel", []),
+        "domain_intel": summary.get("domain_intel", []),
+        "url_results": summary.get("url_results", []),
+        "attachments": summary.get("attachments", []),
+        "ml_result": summary.get("ml_result"),
+        "bec_patterns": summary.get("bec_patterns", []),
+        "verified_region": summary.get("verified_region", []),
+        "claimed_region": summary.get("claimed_region", []),
+        "raw_headers": summary.get("raw_headers", ""),
     }
-
-    return result
 
 
 @router.get("/emails/{email_id}/trace", response_model=dict[str, Any])
-async def get_email_trace(
-    email_id: str,
-    db: Session = Depends(get_db),
-):
-    """
-    Get trace information for an email (hops + geo data).
-
-    Returns the Received chain with geographic information for the map visualization.
-    """
-    # Query by ID or SHA-256
-    if email_id.isdigit():
-        email = db.query(Email).filter(Email.id == int(email_id)).first()
-    else:
-        email = db.query(Email).filter(Email.sha256 == email_id).first()
-
+async def get_email_trace(email_id: str, db: Session = Depends(get_db)):
+    """Get trace information for an email (hops + geo data)."""
+    email = _find_email(db, email_id)
     if not email:
         raise HTTPException(status_code=404, detail=f"Email not found: {email_id}")
 
-    # Get hops with geo info
+    summary = email.summary_json if isinstance(email.summary_json, dict) else {}
+    snap_hops = summary.get("origin_hops", [])
     hops = db.query(Hop).filter(Hop.email_id == email.id).order_by(Hop.index).all()
 
-    trace = {
+    return {
         "sha256": email.sha256,
         "subject": email.subject,
-        "hops": [],
+        "hops": [
+            _format_hop_from_orm(hop, snap_hops[i] if i < len(snap_hops) else None)
+            for i, hop in enumerate(hops)
+        ],
+        "ip_intel": summary.get("ip_intel", []),
+        "trace_confidence": summary.get("trace_confidence", 0.5),
+        "origin_assessment": summary.get("origin_assessment", "unknown"),
+        "verified_region": summary.get("verified_region", []),
+        "claimed_region": summary.get("claimed_region", []),
     }
-
-    for hop in hops:
-        hop_data = {
-            "index": hop.index,
-            "from_host": hop.from_host,
-            "from_ip": hop.from_ip,
-            "by_host": hop.by_host,
-            "timestamp": hop.timestamp.isoformat() if hop.timestamp else None,
-            "is_private": hop.is_private,
-            "is_trusted": hop.is_trusted,
-            "geo_json": hop.geo_json or {},
-        }
-
-        # Parse geo data if available
-        if hop.geo_json:
-            geo = hop.geo_json
-            hop_data.update({
-                "country": geo.get("country", ""),
-                "region": geo.get("region", ""),
-                "city": geo.get("city", ""),
-                "lat": geo.get("location", {}).get("lat", 0) if isinstance(geo.get("location"), dict) else geo.get("lat", 0),
-                "lon": geo.get("location", {}).get("lon", 0) if isinstance(geo.get("location"), dict) else geo.get("lon", 0),
-                "asn": geo.get("asn", ""),
-                "asn_org": geo.get("asn_org", ""),
-                "isp": geo.get("isp", ""),
-            })
-
-        trace["hops"].append(hop_data)
-
-    # Load trace confidence from summary
-    if email.summary_json and isinstance(email.summary_json, dict):
-        trace["trace_confidence"] = email.summary_json.get("trace_confidence", 0.5)
-        trace["origin_assessment"] = email.summary_json.get("origin_assessment", "unknown")
-        trace["verified_region"] = email.summary_json.get("verified_region", [])
-        trace["claimed_region"] = email.summary_json.get("claimed_region", [])
-
-    return trace
 
 
 @router.get("/stats", response_model=dict[str, Any])
 async def get_stats(db: Session = Depends(get_db)):
-    """
-    Get dashboard statistics.
-
-    Returns:
-    - verdict counts (bucketed by band)
-    - top origin countries
-    - top ASNs
-    - timeline of emails per day
-    """
-
-    # Verdict counts - bucketed by band: legitimate (0-24), suspicious (25-49),
-    # likely phishing (50-74), high-risk (75-100)
-    stats = {
+    """Get dashboard statistics."""
+    stats: dict[str, Any] = {
         "total_emails": db.query(func.count(Email.id)).scalar() or 0,
         "verdict_counts": {
             "legitimate": 0,
@@ -267,9 +241,13 @@ async def get_stats(db: Session = Depends(get_db)):
         "timeline": [],
     }
 
-    # Count by risk score thresholds
-    counts = db.query(Email.risk_score).all()
-    for (score,) in counts:
+    countries: dict[str, int] = {}
+    asns: dict[str, int] = {}
+    timeline: dict[str, int] = {}
+
+    emails = db.query(Email).options(joinedload(Email.hops)).all()
+    for email in emails:
+        score = email.risk_score if email.risk_score is not None else 0.0
         if score <= 24:
             stats["verdict_counts"]["legitimate"] += 1
         elif score <= 49:
@@ -279,78 +257,55 @@ async def get_stats(db: Session = Depends(get_db)):
         else:
             stats["verdict_counts"]["high-risk"] += 1
 
-    # Top countries from hops (earliest public hop)
-    # Get all emails, then find earliest public hop for each
-    countries = {}
-    asns = {}
+        if email.received_at:
+            day = email.received_at.strftime("%Y-%m-%d")
+            timeline[day] = timeline.get(day, 0) + 1
 
-    # Import the is_private_ip function to use the same logic as ipintel module
-    from ..analyzers.ipintel import is_private_ip
-
-    # We want the origin IP for each email.
-    # Logic: earliest public hop.
-    for email in db.query(Email).all():
-        hops = db.query(Hop).filter(Hop.email_id == email.id).order_by(Hop.index).all()
-        # Find first public (= non-private) ip, then get its geo info
+        ordered_hops = sorted(email.hops, key=lambda h: h.index or 0)
         origin_geo = None
-        for hop in hops:
-            ip = hop.from_ip
-            if ip and not is_private_ip(ip):
-                if hop.geo_json:
-                    origin_geo = hop.geo_json
-                    break
+        for hop in ordered_hops:
+            if hop.from_ip and not is_private_ip(hop.from_ip) and hop.geo_json:
+                origin_geo = hop.geo_json
+                break
 
         if origin_geo:
             country = origin_geo.get("country")
-            # Skip null/empty country values
-            if country and country not in (None, "Unknown", ""):
+            if country and country not in ("Unknown", ""):
                 countries[country] = countries.get(country, 0) + 1
-
-            asn = origin_geo.get("asn") or origin_geo.get("asn_org")
-            asn_org = origin_geo.get("asn_org", "")
-            if not asn:
-                asn = "Unknown"
-            if not asn_org:
-                asn_org = "Unknown"
-            key = f"{asn} ({asn_org})" if asn != "Unknown" else "Unknown"
-            if key != "Unknown":
+            asn = origin_geo.get("asn")
+            asn_org = origin_geo.get("asn_org")
+            if asn or asn_org:
+                key = f"{asn or 'Unknown'} ({asn_org or 'Unknown'})"
                 asns[key] = asns.get(key, 0) + 1
 
-    sorted_countries = sorted(countries.items(), key=lambda x: x[1], reverse=True)[:10]
-    stats["top_countries"] = [{"country": c, "count": n} for c, n in sorted_countries]
-
-    sorted_asns = sorted(asns.items(), key=lambda x: x[1], reverse=True)[:10]
-    stats["top_asns"] = [{"asn": a, "count": n} for a, n in sorted_asns]
-
-    # Timeline of emails per day
-    timeline = {}
-    for email in db.query(Email).filter(Email.received_at != None).all():  # noqa: E711
-        day = email.received_at.strftime("%Y-%m-%d") if email.received_at else "unknown"
-        timeline[day] = timeline.get(day, 0) + 1
-
-    sorted_timeline = sorted(timeline.items(), key=lambda x: x[0])[-30:]  # Last 30 days
-    stats["timeline"] = [{"date": d, "count": n} for d, n in sorted_timeline]
+    stats["top_countries"] = [
+        {"country": c, "count": n}
+        for c, n in sorted(countries.items(), key=lambda x: x[1], reverse=True)[:10]
+    ]
+    stats["top_asns"] = [
+        {"asn": a, "count": n}
+        for a, n in sorted(asns.items(), key=lambda x: x[1], reverse=True)[:10]
+    ]
+    stats["timeline"] = [
+        {"date": d, "count": n}
+        for d, n in sorted(timeline.items(), key=lambda x: x[0])[-30:]
+    ]
 
     return stats
 
 
 @router.get("/audit/verify", response_model=dict[str, Any])
-async def verify_audit():
-    """
-    Verify the integrity of the audit log chain.
-
-    Returns verification status with any tampering alerts.
-    """
-    result = verify_audit_chain()
-    return result
+async def verify_audit(db: Session = Depends(get_db)):
+    """Verify the integrity of the audit log chain."""
+    result = verify_audit_chain(db_session=db)
+    return {
+        **result,
+        "entries_checked": result.get("total_entries", 0),
+        "error": None if result.get("valid") else result.get("message"),
+    }
 
 
 @router.get("/audit", response_model=list[dict[str, Any]])
 async def list_audit_entries(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
-    """
-    Get audit log entries.
-
-    Returns list of hash-chained audit entries.
-    """
-    entries = get_audit_entries(skip=skip, limit=limit)
-    return entries
+    """Get hash-chained audit log entries."""
+    return get_audit_entries(skip=skip, limit=limit, db_session=db)

@@ -103,6 +103,7 @@ def dns_ns_cached(domain: str) -> list[str]:
         return []
 
 
+@lru_cache(maxsize=512)
 def whois_lookup(domain: str) -> dict[str, Any]:
     """WHOIS lookup for domain age, registrar, etc."""
     if _is_offline_mode():
@@ -203,17 +204,22 @@ def detect_lookalikes(domain: str, brands: list[str] | None = None) -> list[dict
     ext = tldextract.extract(domain)
     domain_label = ext.domain or ""
 
-    for brand in brands:
-        brand_lower = brand.lower()
+    for brand in set(brands):
+        brand_lower = brand.lower().strip()
+        if not brand_lower:
+            continue
 
-        # Levenshtein distance <= 2 on domain label
-        if domain_label and levenshtein_distance(domain_label, brand_lower) <= 2:
-            results.append({
-                "type": "levenshtein",
-                "brand": brand,
-                "domain": domain_label,
-                "distance": levenshtein_distance(domain_label, brand_lower),
-            })
+        # Levenshtein distance <= 2 on domain label (exclude exact match dist == 0)
+        if domain_label and len(brand_lower) >= 3:
+            dist = levenshtein_distance(domain_label, brand_lower)
+            max_dist = 1 if len(brand_lower) == 3 else 2
+            if 0 < dist <= max_dist:
+                results.append({
+                    "type": "levenshtein",
+                    "brand": brand,
+                    "domain": domain_label,
+                    "distance": dist,
+                })
 
         # Homoglyph detection
         normalized_domain = normalize_homoglyphs(domain_label)
@@ -225,8 +231,8 @@ def detect_lookalikes(domain: str, brands: list[str] | None = None) -> list[dict
                 "normalized": normalized_domain,
             })
 
-        # Punycode domain detection
-        if domain.startswith('xn--'):
+        # Punycode domain detection (in any label)
+        if any(label.startswith("xn--") for label in domain.split(".")):
             try:
                 import idna
                 # Decode punycode to Unicode
@@ -402,71 +408,70 @@ class DomainIntelResult(AnalyzerResult):
 def analyze_domain_intel(email: Any) -> DomainIntelResult:
     """Analyze domains from an email (sender, return-path, reply-to, links)."""
     res = DomainIntelResult()
+    domains_to_check: list[str] = []
+    seen_domains: set[str] = set()
 
-    domains_to_check = set()
+    def _add_domain(raw_domain: str) -> None:
+        d = raw_domain.strip().lower().split(":")[0]
+        if d and "." in d and d not in seen_domains:
+            seen_domains.add(d)
+            domains_to_check.append(d)
 
-    # Extract domains from email
-    if hasattr(email, 'from_addr') and email.from_addr:
-        domain = email.from_addr.split('@')[-1] if '@' in email.from_addr else ''
-        if domain:
-            domains_to_check.add(domain)
+    if hasattr(email, "from_addr") and email.from_addr and "@" in email.from_addr:
+        _add_domain(email.from_addr.split("@")[-1])
+    if hasattr(email, "return_path") and email.return_path and "@" in email.return_path:
+        _add_domain(email.return_path.split("@")[-1])
+    if hasattr(email, "reply_to") and email.reply_to and "@" in email.reply_to:
+        _add_domain(email.reply_to.split("@")[-1])
 
-    if hasattr(email, 'return_path') and email.return_path:
-        domain = email.return_path.split('@')[-1] if '@' in email.return_path else ''
-        if domain:
-            domains_to_check.add(domain)
-
-    if hasattr(email, 'reply_to') and email.reply_to:
-        domain = email.reply_to.split('@')[-1] if '@' in email.reply_to else ''
-        if domain:
-            domains_to_check.add(domain)
-
-    # Extract domains from links
-    if hasattr(email, 'links'):
+    if hasattr(email, "links") and email.links:
         from urllib.parse import urlparse
+
         for link in email.links:
-            url = link.get('url', '')
+            url = link.get("url", "") if isinstance(link, dict) else ""
             if url:
                 try:
                     parsed = urlparse(url)
-                    if parsed.netloc:
-                        domains_to_check.add(parsed.netloc.lower())
+                    if parsed.hostname:
+                        _add_domain(parsed.hostname)
                 except Exception:
                     pass
 
-    # Analyze each domain
-    all_lookalikes = []
+    all_lookalikes: list[dict[str, Any]] = []
+    mx_records: list[str] = []
+    domain_summaries: list[dict[str, Any]] = []
+    is_offline = _is_offline_mode()
+
     for domain in domains_to_check:
         info = analyze_domain(domain)
+        age_days = info.get("age_days")
+        whois_info = info.get("whois", {}) or {}
+        registrar = str(whois_info.get("registrar") or "")
+        mx_data = info.get("dns", {}).get("mx", []) or []
+        lookalikes = info.get("lookalikes", []) or []
 
-        # Add signals based on findings
-        if info.get("age_days") is not None:
-            if info["age_days"] < 30:
+        if age_days is not None:
+            if age_days < 30:
                 res.add_signal(
                     name="domain_age_high",
                     severity=Severity.high,
                     weight=1.0,
-                    evidence=f"Domain {domain} is only {info['age_days']} days old",
+                    evidence=f"Domain {domain} is only {age_days} days old",
                     category="domain",
                 )
-            elif info["age_days"] < 90:
+            elif age_days < 90:
                 res.add_signal(
                     name="domain_age_medium",
                     severity=Severity.med,
                     weight=0.6,
-                    evidence=f"Domain {domain} is only {info['age_days']} days old",
+                    evidence=f"Domain {domain} is only {age_days} days old",
                     category="domain",
                 )
 
-        if info.get("whois", {}).get("registrar"):
-            res.registrar = info["whois"]["registrar"]
+        if registrar and not res.registrar:
+            res.registrar = registrar
 
-        # Only flag no MX record when we can verify DNS (online mode or fixture has mx data)
-        # In offline mode, empty MX means we couldn't check, not that it's missing
-        is_offline = _is_offline_mode()
-        mx_data = info.get("dns", {}).get("mx", [])
-        if mx_data == [] and domains_to_check and not is_offline:
-            # No MX record but used for sending - suspicious
+        if mx_data == [] and not is_offline:
             res.add_signal(
                 name="no_mx_record",
                 severity=Severity.med,
@@ -475,23 +480,33 @@ def analyze_domain_intel(email: Any) -> DomainIntelResult:
                 category="domain",
             )
 
-        all_lookalikes.extend(info.get("lookalikes", []))
+        mx_records.extend(mx_data)
+        all_lookalikes.extend(lookalikes)
 
-    res.domain = ", ".join(list(domains_to_check))[:100]
+        domain_summaries.append({
+            "domain": domain,
+            "age_days": age_days,
+            "registrar": registrar or None,
+            "creation_date": str(whois_info.get("creation_date") or "") or None,
+            "mx_records": mx_data,
+            "is_lookalike": bool(lookalikes),
+            "lookalike_match": lookalikes[0].get("brand") if lookalikes else None,
+        })
+
+    res.domain = ", ".join(domains_to_check)[:100]
     res.lookalikes = all_lookalikes
+    res.mx_records = list(dict.fromkeys(mx_records))[:10]
+    res.details = {"domains": domain_summaries}
 
-    # Collect MX records
-    mx_records = []
-    for d in domains_to_check:
-        info = analyze_domain(d)
-        mx_records.extend(info.get("dns", {}).get("mx", []))
-    res.mx_records = mx_records[:10]
-
-    # Add lookalike signals
+    seen_lookalike_keys: set[tuple[str, str, str]] = set()
     for lk in all_lookalikes:
-        brand = lk.get('brand', 'unknown')
-        lk_type = lk.get('type')
-        lk_domain = lk.get('domain', '')
+        brand = lk.get("brand", "unknown")
+        lk_type = str(lk.get("type") or "")
+        lk_domain = str(lk.get("domain") or "")
+        key = (brand, lk_type, lk_domain)
+        if key in seen_lookalike_keys:
+            continue
+        seen_lookalike_keys.add(key)
         res.add_signal(
             name="lookalike_domain",
             severity=Severity.high,

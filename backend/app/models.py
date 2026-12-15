@@ -1,7 +1,7 @@
 """SQLAlchemy ORM models per CLAUDE.md section 4."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import (
     JSON,
@@ -15,6 +15,11 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, relationship
 
+
+def _utc_now_naive() -> datetime:
+    """Return current UTC time as timezone-naive datetime for SQLite."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
 Base = declarative_base()
 
 
@@ -25,7 +30,7 @@ class Email(Base):
 
     id = Column(Integer, primary_key=True)
     sha256 = Column(String(64), unique=True, nullable=False, index=True)
-    received_at = Column(DateTime, default=datetime.utcnow)
+    received_at = Column(DateTime, default=_utc_now_naive)
     subject = Column(String)
     from_display = Column(String)
     from_addr = Column(String)
@@ -97,8 +102,8 @@ class IOC(Base):
     id = Column(Integer, primary_key=True)
     type = Column(String)  # ip, domain, url, email, asn, hash
     value = Column(String, nullable=False)
-    first_seen = Column(DateTime, default=datetime.utcnow)
-    last_seen = Column(DateTime, default=datetime.utcnow)
+    first_seen = Column(DateTime, default=_utc_now_naive)
+    last_seen = Column(DateTime, default=_utc_now_naive)
     intel_json = Column(JSON)
 
     emails = relationship("EmailIOC", back_populates="ioc", cascade="all, delete-orphan")
@@ -124,7 +129,7 @@ class Campaign(Base):
 
     id = Column(Integer, primary_key=True)
     name = Column(String)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=_utc_now_naive)
     summary = Column(JSON)
 
     emails = relationship("Email", back_populates="campaign")

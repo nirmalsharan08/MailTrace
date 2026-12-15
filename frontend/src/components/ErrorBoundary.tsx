@@ -41,18 +41,23 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               </pre>
             </details>
           )}
-          <button
-            style={{ marginTop: "16px", padding: "8px 16px", cursor: "pointer" }}
-            onClick={() => window.location.reload()}
-          >
-            Reload Page
-          </button>
-          <button
-            style={{ marginTop: "8px", marginLeft: "8px", padding: "8px 16px", cursor: "pointer" }}
-            onClick={() => (this.state as any).setHasError?.(false)}
-          >
-            Go Home
-          </button>
+          <div style={{ display: "flex", gap: "8px", marginTop: "16px" }}>
+            <button
+              className="btn"
+              onClick={() => window.location.reload()}
+            >
+              Reload Page
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => {
+                this.setState({ hasError: false, error: undefined });
+                window.location.hash = "#/dashboard";
+              }}
+            >
+              Go Home
+            </button>
+          </div>
         </div>
       );
     }

@@ -1,7 +1,6 @@
 """Origin trace analyzer: reconstruct Received chain, find earliest reliable hop per CLAUDE.md 6.3."""
 from __future__ import annotations
 
-import ipaddress
 import re
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -9,6 +8,7 @@ from typing import Any
 import tldextract
 
 from ..schemas import ParsedEmail
+from ..utils.ip import is_private_ip
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -34,28 +34,6 @@ TRUSTED_RELAY_KEYWORDS = {
     "microsoft.com", "office365.com", "amazonses.com", "sendgrid.net",
     "mailgun.org", "mailchimp.com", "postmarkapp.com",
 }
-
-# RFC1918 + CGNAT + loopback + link-local
-PRIVATE_NETWORKS = [
-    ipaddress.IPv4Network("10.0.0.0/8"),
-    ipaddress.IPv4Network("172.16.0.0/12"),
-    ipaddress.IPv4Network("192.168.0.0/16"),
-    ipaddress.IPv4Network("127.0.0.0/8"),
-    ipaddress.IPv4Network("169.254.0.0/16"),
-    ipaddress.IPv4Network("100.64.0.0/10"),  # CGNAT
-    ipaddress.IPv6Network("::1/128"),
-    ipaddress.IPv6Network("fe80::/10"),
-    ipaddress.IPv6Network("fc00::/7"),
-]
-
-
-def is_private_ip(ip: str) -> bool:
-    """Check if IP is private (RFC1918, loopback, link-local, CGNAT)."""
-    try:
-        addr = ipaddress.ip_address(ip)
-        return any(addr in net for net in PRIVATE_NETWORKS)
-    except Exception:
-        return False
 
 
 def is_trusted_relay(host: str) -> bool:

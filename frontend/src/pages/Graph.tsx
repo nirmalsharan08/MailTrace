@@ -1,368 +1,241 @@
-import { useEffect, useState, useRef, useCallback, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
-import cytoscape from "cytoscape";
-import type { ElementDefinition, NodeDefinition, EdgeDefinition, StylesheetJson } from "cytoscape";
+import cytoscape, { type Core, type ElementDefinition, type StylesheetJson } from "cytoscape";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 
-import { getGraph, getCampaigns, getStats, type GraphResponse } from "../api/client";
+import { getCampaigns, getGraph, getStats, type Campaign, type GraphNodeData, type GraphResponse, type Stats } from "../api/client";
 
-interface GraphNode {
-  id: string;
-  type: string;
-  risk: number;
-  label: string;
-  verdict?: string;
-  [key: string]: unknown;
-}
-
-interface GraphEdge {
-  source: string;
-  target: string;
-  relation?: string;
-  type?: string;
-  [key: string]: unknown;
-}
-
-interface SelectedNode {
-  node: GraphNode | null;
-  position: { x: number; y: number } | null;
-}
-
-// Node type colors per requirements
 const NODE_COLORS: Record<string, string> = {
-  email: "#3b82f6",        // Blue
-  ip: "#10b981",           // Green
-  domain: "#f59e0b",       // Yellow/Amber
-  url: "#8b5cf6",          // Purple
-  asn: "#6366f1",          // Indigo
-  hash: "#ec4899",         // Pink
-  campaign: "#14b8a6",     // Teal
-  unknown: "#64748b",      // Gray
+  email: "#3b82f6",
+  ip: "#10b981",
+  domain: "#f59e0b",
+  url: "#8b5cf6",
+  asn: "#6366f1",
+  hash: "#ec4899",
+  campaign: "#14b8a6",
+  unknown: "#64748b",
 };
 
-// Verdict color mapping
-const VERDICT_COLORS: Record<string, string> = {
-  "legitimate": "#22c55e",
-  "suspicious": "#f59e0b",
-  "likely phishing": "#f97316",
-  "high-risk": "#ef4444",
-  "phishing": "#ef4444",
-  "bec": "#f97316",
-  "spoofed": "#f59e0b",
-  "impersonation": "#f97316",
-  "malware-delivery": "#ef4444",
-  "compromised-account": "#f97316",
-};
+function getVerdictColor(verdict?: string): string | null {
+  if (!verdict) return null;
+  const lower = verdict.toLowerCase();
+  if (lower.startsWith("legitimate")) return "#22c55e";
+  if (lower.startsWith("suspicious")) return "#f59e0b";
+  if (lower.startsWith("likely phishing")) return "#f97316";
+  if (lower.startsWith("high-risk")) return "#ef4444";
+  return null;
+}
 
 export function GraphPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+
   const [data, setData] = useState<GraphResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [campaignFilter, setCampaignFilter] = useState<string | null>(null);
-  const [verdictFilter, setVerdictFilter] = useState<string | null>(null);
-  const [selectedNode, setSelectedNode] = useState<SelectedNode>({ node: null, position: null });
-  const [campaigns, setCampaigns] = useState<Array<{id: number | string; name: string; email_count?: number}>>([]);
-  const [stats, setStats] = useState<any>(null);
+  const [campaignFilter, setCampaignFilter] = useState<string>(searchParams.get("campaign") || "");
+  const [verdictFilter, setVerdictFilter] = useState<string>(searchParams.get("verdict") || "");
+  const [selectedNode, setSelectedNode] = useState<GraphNodeData | null>(null);
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const [stats, setStats] = useState<Stats | null>(null);
 
-  const cyRef = useRef<any>(null);
-  const navigate = useNavigate();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const cyInstanceRef = useRef<Core | null>(null);
 
-  // Get filters from URL params
   useEffect(() => {
-    const hash = window.location.hash;
-    if (hash.includes('?')) {
-      const params = new URLSearchParams(hash.split('?')[1]);
-      const campaign = params.get('campaign');
-      const verdict = params.get('verdict');
-      if (campaign) setCampaignFilter(campaign);
-      if (verdict) setVerdictFilter(verdict);
-    }
-  }, []);
+    setLoading(true);
+    setError(null);
+    const params = campaignFilter ? { campaign: campaignFilter } : undefined;
 
-  // Fetch data
-  useEffect(() => {
-    const fetchData = async () => {
-      setLoading(true);
-      setError(null);
-
-      try {
-        // Build params for filtering
-        const params: { campaign?: string } = {};
-        if (campaignFilter) params.campaign = campaignFilter;
-
-        const [graphData, campaignsData, statsData] = await Promise.all([
-          getGraph(params),
-          getCampaigns(),
-          getStats()
-        ]);
-
+    Promise.all([getGraph(params), getCampaigns(), getStats()])
+      .then(([graphData, campaignsData, statsData]) => {
         setData(graphData);
         setCampaigns(campaignsData);
         setStats(statsData);
-      } catch (e) {
+      })
+      .catch((e) => {
         console.error("Failed to load graph:", e);
-        setError("Failed to load graph data");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchData();
+        setError("Failed to load graph data.");
+      })
+      .finally(() => setLoading(false));
   }, [campaignFilter]);
 
-  // Normalize data format - handle both {elements: {nodes, edges}} and {nodes, edges}
   const normalizedData = useMemo(() => {
-    if (!data) return null;
-
-    const nodes = data.elements?.nodes || data.nodes || [];
-    const edges = data.elements?.edges || data.edges || [];
-
+    if (!data) return { nodes: [] as GraphNodeData[], edges: [] as any[] };
+    const rawNodes = data.elements?.nodes || data.nodes || [];
+    const rawEdges = data.elements?.edges || data.edges || [];
+    const nodes = rawNodes.map((n: any) => (n.data ? n.data : n)) as GraphNodeData[];
+    const edges = rawEdges.map((e: any) => (e.data ? e.data : e));
     return { nodes, edges };
   }, [data]);
 
-  // Get node color based on type and verdict
-  const getNodeColor = useCallback((node: GraphNode): string => {
-    if (node.type === "campaign") return NODE_COLORS.campaign || "#14b8a6";
-    if (node.verdict && VERDICT_COLORS[node.verdict as keyof typeof VERDICT_COLORS]) {
-      return VERDICT_COLORS[node.verdict as keyof typeof VERDICT_COLORS];
+  const { filteredNodes, filteredEdges } = useMemo(() => {
+    if (!verdictFilter) {
+      return { filteredNodes: normalizedData.nodes, filteredEdges: normalizedData.edges };
+    }
+
+    const matchingEmailIds = new Set(
+      normalizedData.nodes
+        .filter(
+          (n) =>
+            n.type === "email" &&
+            n.verdict &&
+            n.verdict.toLowerCase().includes(verdictFilter.toLowerCase())
+        )
+        .map((n) => n.id)
+    );
+
+    const edges = normalizedData.edges.filter(
+      (e) => matchingEmailIds.has(e.source) || matchingEmailIds.has(e.target)
+    );
+    const connectedIds = new Set(matchingEmailIds);
+    edges.forEach((e) => {
+      connectedIds.add(e.source);
+      connectedIds.add(e.target);
+    });
+
+    const nodes = normalizedData.nodes.filter((n) => connectedIds.has(n.id));
+    return { filteredNodes: nodes, filteredEdges: edges };
+  }, [normalizedData, verdictFilter]);
+
+  const degreeMap = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const e of filteredEdges) {
+      counts.set(e.source, (counts.get(e.source) || 0) + 1);
+      counts.set(e.target, (counts.get(e.target) || 0) + 1);
+    }
+    return counts;
+  }, [filteredEdges]);
+
+  const cytoscapeElements: ElementDefinition[] = useMemo(() => {
+    return [
+      ...filteredNodes.map((node) => {
+        const deg = degreeMap.get(node.id) ?? node.degree ?? 0;
+        const size = node.size ?? Math.max(18, Math.min(48, 16 + deg * 4));
+        return {
+          data: {
+            ...node,
+            label: node.label || node.id,
+            degree: deg,
+            size,
+          },
+        };
+      }),
+      ...filteredEdges.map((edge, idx) => ({
+        data: {
+          id: `edge-${idx}-${edge.source}-${edge.target}`,
+          ...edge,
+        },
+      })),
+    ];
+  }, [filteredNodes, filteredEdges, degreeMap]);
+
+  const getNodeColor = useCallback((node: GraphNodeData): string => {
+    if (node.type === "email") {
+      return getVerdictColor(node.verdict) || NODE_COLORS.email;
     }
     return NODE_COLORS[node.type] || NODE_COLORS.unknown;
   }, []);
 
-  // Calculate degree for node sizing
-  const getNodeDegree = useCallback((nodeId: string, edges: GraphEdge[]): number => {
-    if (!edges) return 0;
-    return edges.filter(e => e.source === nodeId || e.target === nodeId).length;
-  }, []);
+  useEffect(() => {
+    if (!containerRef.current) return;
 
-  // Convert to cytoscape elements format
-  const cytoscapeElements = useMemo((): ElementDefinition[] => {
-    const nodesForStyle = normalizedData?.nodes || [];
-    const edgesForStyle = normalizedData?.edges || [];
-
-    const elements: ElementDefinition[] = [];
-
-    // Add nodes with proper data structure
-    nodesForStyle.forEach((node: GraphNode) => {
-      const { id, type, risk, label, verdict, ...rest } = node;
-      elements.push({
-        data: {
-          id,
-          label: label || id,
-          type,
-          risk,
-          verdict,
-          ...rest
-        }
-      } as NodeDefinition);
-    });
-
-    // Add edges
-    edgesForStyle.forEach((edge: GraphEdge) => {
-      const { source, target, type, ...rest } = edge;
-      elements.push({
-        data: {
-          source,
-          target,
-          type,
-          ...rest
-        }
-      } as EdgeDefinition);
-    });
-
-    return elements;
-  }, [normalizedData]);
-
-  // Cytoscape style function
-  const getGraphStyle = (): StylesheetJson => {
-    const edgesForStyle = normalizedData?.edges || [];
-
-    return [
+    const style: StylesheetJson = [
       {
         selector: "node",
         style: {
-          "width": () => Math.max(15, Math.min(35, 10 + getNodeDegree('', edgesForStyle) * 3)),
-          "height": () => Math.max(15, Math.min(35, 10 + getNodeDegree('', edgesForStyle) * 3)),
-          "background-color": (node: any) => getNodeColor(node.data() as GraphNode),
-          "label": "data(label)",
+          width: "data(size)",
+          height: "data(size)",
+          "background-color": (ele: any) => getNodeColor(ele.data() as GraphNodeData),
+          label: "data(label)",
           "font-size": "10px",
-          "text-valign": "center",
-          "color": "#ffffff",
+          "text-valign": "bottom",
+          "text-margin-y": 4,
+          color: "#e2e8f0",
           "text-outline-width": 2,
-          "text-outline-color": "#000000",
-          "shape": "ellipse",
-        }
+          "text-outline-color": "#0f172a",
+        },
+      },
+      {
+        selector: "node[type = 'domain']",
+        style: { shape: "round-rectangle" },
+      },
+      {
+        selector: "node[type = 'url']",
+        style: { shape: "diamond" },
       },
       {
         selector: "edge",
         style: {
-          "width": 1,
-          "line-color": "#64748b",
-          "target-arrow-color": "#64748b",
+          width: 1.5,
+          "line-color": "#475569",
+          "target-arrow-color": "#475569",
           "target-arrow-shape": "triangle",
           "curve-style": "bezier",
-          "opacity": 0.6,
-        }
+          opacity: 0.75,
+        },
       },
       {
-        selector: ".selected",
+        selector: "node:selected",
         style: {
           "border-width": 3,
           "border-color": "#ffffff",
-          "shadow-color": (node: any) => getNodeColor(node.data() as GraphNode),
-          "shadow-opacity": 0.8,
-          "shadow-width": 8,
-          "shadow-x": 0,
-          "shadow-y": 0,
-        }
+        },
       },
-      {
-        selector: "node[type = 'email']",
-        style: {
-          "shape": "ellipse",
-        }
-      },
-      {
-        selector: "node[type = 'domain']",
-        style: {
-          "shape": "round-rectangle",
-        }
-      },
-      {
-        selector: "node[type = 'ip']",
-        style: {
-          "shape": "ellipse",
-        }
-      },
-      {
-        selector: "node[type = 'url']",
-        style: {
-          "shape": "rectangle",
-        }
-      },
-      {
-        selector: "node[type = 'campaign']",
-        style: {
-          "shape": "polygon",
-          "polygon-points": "1,1 0.5,0 0,1 1,1",
-        }
-      },
-    ] as StylesheetJson;
-  };
-
-  // Initialize Cytoscape
-  useEffect(() => {
-    if (!normalizedData) return;
-
-    const nodes = normalizedData.nodes || [];
-    const edges = normalizedData.edges || [];
-
-    if (!cyRef.current) return;
+    ];
 
     const cy = cytoscape({
-      container: cyRef.current,
+      container: containerRef.current,
       elements: cytoscapeElements,
-      style: getGraphStyle(),
+      style,
       layout: {
         name: "cose",
-        animate: true,
-        animationDuration: 1000,
-        padding: 20,
+        animate: false,
+        padding: 30,
         fit: true,
       },
-      zoom: 1,
-      pan: { x: 0, y: 0 },
     });
 
-    // Select initially
-    cy.nodes().unselect();
+    cy.on("tap", "node", (event) => {
+      const nodeData = event.target.data() as GraphNodeData;
+      setSelectedNode(nodeData);
+    });
 
-    // Node double-click handler for navigation
-    cy.on("dbltap", "node", (event: any) => {
-      const node = event.target;
-      const nodeData = node.data() as GraphNode;
-      if (nodeData.type === 'email') {
-        // Extract from node id (format: email:{sha256_first_8}) or email-{id}
-        const id = nodeData.id.replace('email:', '').replace('email-', '');
-        navigate(`#/email/${id}`);
+    cy.on("tap", (event) => {
+      if (event.target === cy) {
+        setSelectedNode(null);
       }
     });
 
-    // Cleanup on unmount or data change
+    cy.on("dbltap", "node", (event) => {
+      const nodeData = event.target.data() as GraphNodeData;
+      if (nodeData.type === "email") {
+        const target = nodeData.sha256 || String(nodeData.email_id || "");
+        if (target) navigate(`/email/${target}`);
+      }
+    });
+
+    cyInstanceRef.current = cy;
     return () => {
-      if (cyRef.current) {
-        cy.destroy();
-      }
+      cy.destroy();
+      cyInstanceRef.current = null;
     };
-  }, [normalizedData, cytoscapeElements, navigate]);
+  }, [cytoscapeElements, getNodeColor, navigate]);
 
-  // Calculate degree based on current data
-  const getDegreeForSelectedNode = useCallback((nodeId: string): number => {
-    const edges = normalizedData?.edges || [];
-    return getNodeDegree(nodeId, edges);
-  }, [normalizedData, getNodeDegree]);
-
-  // Get trace hops from combined data
-  // Filter data based on current filters
-  const filteredNodes = useMemo(() => {
-    const nodes = normalizedData?.nodes || [];
-    if (!verdictFilter) return nodes;
-
-    return nodes.filter((node: GraphNode) => {
-      if (node.verdict && !node.verdict.toString().includes(verdictFilter)) {
-        return false;
-      }
-      return true;
-    });
-  }, [normalizedData, verdictFilter]);
-
-  const filteredEdges = useMemo(() => {
-    const edges = normalizedData?.edges || [];
-    const nodes = normalizedData?.nodes || [];
-
-    if (!verdictFilter) return edges;
-
-    // Include edge only if both source and target nodes pass the filter
-    return edges.filter((edge: GraphEdge) => {
-      const sourceNode = nodes.find((n: GraphNode) => n.id === edge.source);
-      const targetNode = nodes.find((n: GraphNode) => n.id === edge.target);
-
-      const sourcePasses = !sourceNode?.verdict ||
-        sourceNode.verdict.toString().includes(verdictFilter);
-      const targetPasses = !targetNode?.verdict ||
-        targetNode.verdict.toString().includes(verdictFilter);
-
-      return sourcePasses && targetPasses;
-    });
-  }, [normalizedData, verdictFilter]);
-
-  // Update filters via URL
-  const updateUrlFilters = (campaign: string | null, verdict: string | null) => {
-    const params = new URLSearchParams();
-    if (campaign) params.set('campaign', campaign);
-    if (verdict) params.set('verdict', verdict);
-
-    const hash = params.toString();
-    window.location.hash = hash ? `#/graph?${hash}` : '#/graph';
+  const updateFilters = (nextCampaign: string, nextVerdict: string) => {
+    setCampaignFilter(nextCampaign);
+    setVerdictFilter(nextVerdict);
+    const params: Record<string, string> = {};
+    if (nextCampaign) params.campaign = nextCampaign;
+    if (nextVerdict) params.verdict = nextVerdict;
+    setSearchParams(params);
   };
 
-  // Clear filters
-  const clearFilters = () => {
-    setCampaignFilter(null);
-    setVerdictFilter(null);
-    window.location.hash = '#/graph';
-  };
-
-  // Layout controls
   const resetLayout = () => {
-    if (cyRef.current) {
-      cyRef.current.layout({ name: "cose", animate: true, fit: true });
-    }
+    cyInstanceRef.current?.layout({ name: "cose", animate: true, animationDuration: 500, fit: true }).run();
   };
 
   const fitToView = () => {
-    if (cyRef.current) {
-      cyRef.current.fit();
-    }
+    cyInstanceRef.current?.fit(undefined, 30);
   };
 
   if (loading) {
@@ -383,38 +256,23 @@ export function GraphPage() {
     );
   }
 
-  if (!normalizedData) {
-    return (
-      <div className="page graph-page">
-        <h2>IOC Graph Explorer</h2>
-        <p>No data to display.</p>
-      </div>
-    );
-  }
-
-  const totalNodes = normalizedData.nodes?.length || 0;
-  const totalEdges = normalizedData.edges?.length || 0;
-
   return (
     <div className="page graph-page">
       <h2>IOC Graph Explorer</h2>
 
-      {/* Filters */}
       <div className="graph-filters">
         <div className="filter-group">
           <label htmlFor="campaign-filter">Campaign:</label>
           <select
             id="campaign-filter"
-            value={campaignFilter || ""}
-            onChange={(e) => {
-              const val = e.target.value || null;
-              setCampaignFilter(val);
-              updateUrlFilters(val, verdictFilter);
-            }}
+            value={campaignFilter}
+            onChange={(e) => updateFilters(e.target.value, verdictFilter)}
           >
             <option value="">All Campaigns</option>
-            {campaigns.map(c => (
-              <option key={c.id} value={c.id}>{c.name}</option>
+            {campaigns.map((c) => (
+              <option key={c.id} value={String(c.id)}>
+                {c.name}
+              </option>
             ))}
           </select>
         </div>
@@ -423,107 +281,108 @@ export function GraphPage() {
           <label htmlFor="verdict-filter">Verdict:</label>
           <select
             id="verdict-filter"
-            value={verdictFilter || ""}
-            onChange={(e) => {
-              const val = e.target.value || null;
-              setVerdictFilter(val);
-              updateUrlFilters(campaignFilter, val);
-            }}
+            value={verdictFilter}
+            onChange={(e) => updateFilters(campaignFilter, e.target.value)}
           >
             <option value="">All Verdicts</option>
             <option value="legitimate">Legitimate</option>
             <option value="suspicious">Suspicious</option>
-            <option value="phishing">Phishing</option>
+            <option value="likely phishing">Likely Phishing</option>
             <option value="high-risk">High-Risk</option>
           </select>
         </div>
 
         {(campaignFilter || verdictFilter) && (
-          <button onClick={clearFilters} className="clear-btn">Clear Filters</button>
+          <button onClick={() => updateFilters("", "")} className="clear-btn">
+            Clear Filters
+          </button>
         )}
       </div>
 
-      {/* Stats Summary */}
-      {stats && (
-        <div className="graph-stats">
-          <span>Total Emails: {stats.total_emails}</span>
-          <span>Nodes: {totalNodes}</span>
-          <span>Edges: {totalEdges}</span>
-        </div>
-      )}
+      <div className="graph-stats">
+        {stats && <span>Total Emails: {stats.total_emails}</span>}
+        <span>Visible Nodes: {filteredNodes.length}</span>
+        <span>Visible Edges: {filteredEdges.length}</span>
+        <span className="muted-text">Click a node for IOC details; double-click an email to open it.</span>
+      </div>
 
-      {/* Graph Controls */}
       <div className="graph-controls">
         <button onClick={resetLayout}>Reset Layout</button>
         <button onClick={fitToView}>Fit to View</button>
       </div>
 
-      {/* Graph Container */}
-      <div ref={cyRef} className="graph-container" />
+      <div className="graph-wrapper">
+        <div ref={containerRef} className="graph-container" />
 
-      {/* Side Panel - Node Details */}
-      {selectedNode.node && (
+        <div className="graph-legend">
+          <h4>Node Types</h4>
+          {Object.entries(NODE_COLORS).map(([type, color]) => (
+            <div key={type} className="legend-item">
+              <span style={{ backgroundColor: color }} className="legend-dot" />
+              <span>{type.charAt(0).toUpperCase() + type.slice(1)}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {selectedNode && (
         <div className="graph-sidebar open">
           <h3>Node Details</h3>
-          <button className="close-btn" onClick={() => setSelectedNode({ node: null, position: null })}>×</button>
+          <button className="close-btn" onClick={() => setSelectedNode(null)}>
+            &times;
+          </button>
 
           <div className="node-detail">
             <div className="node-header">
               <span
                 className="node-type-badge"
-                style={{ backgroundColor: getNodeColor(selectedNode.node) }}
+                style={{ backgroundColor: getNodeColor(selectedNode) }}
               >
-                {selectedNode.node.type}
+                {selectedNode.type}
               </span>
             </div>
 
             <div className="node-field">
               <strong>ID:</strong>
-              <code className="node-value">{selectedNode.node.id}</code>
+              <code className="node-value">{selectedNode.id}</code>
             </div>
 
             <div className="node-field">
-              <strong>Label:</strong>
-              <span>{selectedNode.node.label}</span>
+              <strong>Value / Label:</strong>
+              <span className="break-all">{selectedNode.full_value || selectedNode.label}</span>
             </div>
 
-            {selectedNode.node.risk && (
+            {selectedNode.risk !== undefined && selectedNode.risk !== "indicator" && (
               <div className="node-field">
                 <strong>Risk Score:</strong>
-                <span>{selectedNode.node.risk}</span>
+                <span>{selectedNode.risk}</span>
               </div>
             )}
 
-            {selectedNode.node.verdict && (
+            {selectedNode.verdict && (
               <div className="node-field">
                 <strong>Verdict:</strong>
-                <span className={`verdict-badge small ${selectedNode.node.verdict}`}>
-                  {selectedNode.node.verdict}
-                </span>
+                <span>{selectedNode.verdict}</span>
               </div>
             )}
 
-            {/* Size by degree */}
-            {totalEdges > 0 && (
-              <div className="node-field">
-                <strong>Degree:</strong>
-                <span>{getDegreeForSelectedNode(selectedNode.node.id)}</span>
-              </div>
+            <div className="node-field">
+              <strong>Degree:</strong>
+              <span>{degreeMap.get(selectedNode.id) ?? selectedNode.degree ?? 0}</span>
+            </div>
+
+            {selectedNode.type === "email" && (selectedNode.sha256 || selectedNode.email_id) && (
+              <button
+                className="btn"
+                style={{ width: "100%", marginTop: "12px" }}
+                onClick={() => navigate(`/email/${selectedNode.sha256 || selectedNode.email_id}`)}
+              >
+                Open Email Detail
+              </button>
             )}
           </div>
         </div>
       )}
-
-      {/* Legend */}
-      <div className="graph-legend">
-        <h4>Node Types</h4>
-        {Object.entries(NODE_COLORS).map(([type, color]) => (
-          <div key={type} className="legend-item" style={{ color: color }}>
-            <span style={{ backgroundColor: color }} className="legend-dot" />
-            <span>{type.charAt(0).toUpperCase() + type.slice(1)}</span>
-          </div>
-        ))}
-      </div>
     </div>
   );
 }

@@ -113,19 +113,26 @@ class TestAPIEndpoints:
 
     @pytest.fixture
     def client_with_db(self, tmp_path):
-        """Create a test client with proper database injection."""
+        """Create a test client with proper isolated database and evidence dir."""
         from sqlalchemy import create_engine
         from sqlalchemy.orm import sessionmaker
+        from sqlalchemy.pool import StaticPool
 
+        import backend.app.config as config
+        import backend.app.db as db_mod
+        import backend.app.forensics.custody as custody_mod
+        import backend.app.pipeline as pipeline_mod
+        from backend.app.db import get_db
+        from backend.app.main import app
         from backend.app.models import Base
 
-        # Create fresh in-memory database
-        engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+        engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
         Base.metadata.create_all(bind=engine)
         TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-        # Import app after we've patched
-        from backend.app.main import app
 
         def get_test_db():
             db = TestingSessionLocal()
@@ -134,11 +141,24 @@ class TestAPIEndpoints:
             finally:
                 db.close()
 
-        # Use string key for FastAPI dependency override
-        app.dependency_overrides["backend.app.db.get_db"] = get_test_db
+        orig_data_dir = config.DATA_DIR
+        orig_evidence_dir = config.EVIDENCE_DIR
+        config.DATA_DIR = tmp_path / "data"
+        config.EVIDENCE_DIR = config.DATA_DIR / "evidence"
+        app.dependency_overrides[get_db] = get_test_db
 
-        with TestClient(app) as test_client:
-            yield test_client
+        with (
+            patch.object(db_mod, "engine", engine),
+            patch.object(db_mod, "SessionLocal", TestingSessionLocal),
+            patch.object(pipeline_mod, "SessionLocal", TestingSessionLocal),
+            patch.object(custody_mod, "SessionLocal", TestingSessionLocal),
+        ):
+            with TestClient(app) as test_client:
+                yield test_client
+
+        app.dependency_overrides.pop(get_db, None)
+        config.DATA_DIR = orig_data_dir
+        config.EVIDENCE_DIR = orig_evidence_dir
 
     def test_health_endpoint(self, client_with_db):
         """Test /api/health endpoint."""

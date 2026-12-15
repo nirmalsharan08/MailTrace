@@ -1,5 +1,5 @@
 """Phase 2 tests: authentication (SPF/DKIM/DMARC) with mocked DNS."""
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 

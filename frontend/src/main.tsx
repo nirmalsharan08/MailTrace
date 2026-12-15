@@ -3,16 +3,14 @@ import ReactDOM from "react-dom/client";
 import { createHashRouter, RouterProvider } from "react-router-dom";
 
 import { AppShell } from "./components/AppShell";
-import { Sidebar } from "./components/Sidebar";
-import { Footer } from "./components/Footer";
-import { DashboardPage } from "./pages/Dashboard";
-import { AnalyzePage } from "./pages/Analyze";
-import { EmailDetailPage } from "./pages/EmailDetail";
-import { CampaignsPage } from "./pages/Campaigns";
-import { GraphPage } from "./pages/Graph";
-import { AuditPage } from "./pages/Audit";
-import { ErrorPage } from "./pages/Error";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { AnalyzePage } from "./pages/Analyze";
+import { AuditPage } from "./pages/Audit";
+import { CampaignsPage } from "./pages/Campaigns";
+import { DashboardPage } from "./pages/Dashboard";
+import { EmailDetailPage } from "./pages/EmailDetail";
+import { ErrorPage } from "./pages/Error";
+import { GraphPage } from "./pages/Graph";
 import "leaflet/dist/leaflet.css";
 import "./styles/global.css";
 

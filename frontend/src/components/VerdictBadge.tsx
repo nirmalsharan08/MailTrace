@@ -4,22 +4,18 @@ interface VerdictBadgeProps {
   confidence: number;
 }
 
-const VERDICT_COLORS: Record<string, string> = {
-  legitimate: "#22c55e",
-  suspicious: "#f59e0b",
-  likely_phishing: "#ef4444",
-  high_risk: "#dc2626",
-  spoofed: "#64748b",
-  impersonation: "#8b5cf6",
-  phishing: "#ef4444",
-  bec: "#f97316",
-  malware_delivery: "#dc2626",
-  compromised_account: "#059669",
-};
+function getVerdictColor(verdict: string): string {
+  const lower = verdict.toLowerCase();
+  if (lower.startsWith("legitimate")) return "#22c55e";
+  if (lower.startsWith("suspicious")) return "#f59e0b";
+  if (lower.startsWith("likely phishing") || lower.startsWith("likely_phishing")) return "#f97316";
+  if (lower.startsWith("high-risk") || lower.startsWith("high_risk")) return "#ef4444";
+  return "#64748b";
+}
 
 export function VerdictBadge({ verdict, score, confidence }: VerdictBadgeProps) {
-  const color = VERDICT_COLORS[verdict] || "#64748b";
-  const label = verdict.replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
+  const color = getVerdictColor(verdict || "unknown");
+  const label = (verdict || "unknown").replace(/_/g, " ").toUpperCase();
 
   return (
     <div className="verdict-badge" style={{ borderColor: color }}>
@@ -28,7 +24,7 @@ export function VerdictBadge({ verdict, score, confidence }: VerdictBadgeProps) 
         <span className="verdict-color" style={{ backgroundColor: color }} />
       </div>
       <div className="verdict-details">
-        <span className="verdict-score">Score: {Math.round(score)}%</span>
+        <span className="verdict-score">Risk Score: {Math.round(score)} / 100</span>
         <span className="verdict-confidence">Confidence: {Math.round(confidence * 100)}%</span>
       </div>
     </div>

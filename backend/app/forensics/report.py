@@ -2,8 +2,9 @@
 
 import io
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
+from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
@@ -211,7 +212,15 @@ class ReportGenerator:
         # Appendices
         story.extend(self._make_appendices(analysis_response))
 
-        doc.build(story)
+        def _draw_footer(canvas, doc_obj):
+            canvas.saveState()
+            canvas.setFont("Helvetica-Oblique", 7)
+            canvas.setFillColor(colors.HexColor("#64748b"))
+            canvas.drawCentredString(LETTER[0] / 2.0, 18, DISCLAIMER)
+            canvas.drawRightString(LETTER[0] - 36, 18, f"Page {doc_obj.page}")
+            canvas.restoreState()
+
+        doc.build(story, onFirstPage=_draw_footer, onLaterPages=_draw_footer)
         return buffer.getvalue()
 
     def _make_cover(self, email_detail: dict, sha256: str) -> list:
@@ -238,7 +247,7 @@ class ReportGenerator:
         # Case info
         data = [
             ["Case ID:", case_id],
-            ["Generated:", datetime.now().strftime("%Y-%m-%d %H:%M:%S UTC")],
+            ["Generated:", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")],
             ["Evidence Hash (SHA-256):", sha256],
         ]
 
@@ -269,7 +278,6 @@ class ReportGenerator:
         confidence = email_detail.get("confidence", 0)
         summary = email_detail.get("summary", "")
 
-        # Verdict colors
         verdict_colors = {
             "legitimate": colors.HexColor("#22c55e"),
             "suspicious": colors.HexColor("#f59e0b"),
@@ -278,11 +286,17 @@ class ReportGenerator:
             "phishing": colors.HexColor("#ef4444"),
             "bec": colors.HexColor("#f97316"),
         }
-        verd_color = verdict_colors.get(verdict, colors.red)
+        base_verdict = str(verdict).split(" (")[0].lower()
+        fallback_color = colors.HexColor("#ef4444")
+        verd_color = verdict_colors.get(base_verdict, verdict_colors.get(verdict.lower(), fallback_color))
 
+        banner_txt = (
+            f"Verdict: {verdict.upper()} | Risk Score: {risk_score:.1f}% | "
+            f"Confidence: {confidence:.0%}"
+        )
         story.append(
             Paragraph(
-                f"Verdict: {verdict.upper()} | Risk Score: {risk_score}% | Confidence: {confidence:.0%}",
+                escape(banner_txt),
                 ParagraphStyle(
                     "VerdictValue",
                     parent=self.styles["VerdictBanner"],
@@ -294,7 +308,7 @@ class ReportGenerator:
         story.append(Spacer(1, 0.25 * inch))
 
         if summary:
-            story.append(Paragraph(summary, self.styles["Normal"]))
+            story.append(Paragraph(escape(str(summary)), self.styles["Normal"]))
 
         story.append(Spacer(1, 0.25 * inch))
 
@@ -338,9 +352,10 @@ class ReportGenerator:
             color = severity_colors.get(severity, colors.gray)
 
             story.append(Spacer(1, 0.15 * inch))
+            finding_name = escape(str(signal.get("name", "Unknown Finding")))
             story.append(
                 Paragraph(
-                    f"<b>[{severity.upper()}]</b> {signal.get('name', 'Unknown Finding')}",
+                    f"<b>[{escape(severity.upper())}]</b> {finding_name}",
                     ParagraphStyle(
                         "FindingTitle",
                         parent=self.styles["Normal"],
@@ -351,7 +366,7 @@ class ReportGenerator:
             )
             story.append(
                 Paragraph(
-                    signal.get("evidence", ""),
+                    escape(str(signal.get("evidence", ""))),
                     self.styles["FindingText"],
                 )
             )
@@ -418,18 +433,26 @@ class ReportGenerator:
         ]
 
         for label, value in key_headers:
-            story.append(Paragraph(f"{label}: <font face='Courier'>{value}</font>", self.styles["Normal"]))
+            val_esc = escape(str(value))
+            story.append(
+                Paragraph(f"{escape(label)}: <font face='Courier'>{val_esc}</font>", self.styles["Normal"])
+            )
 
         # Anomaly flags
         signals = analysis_response.get("signals", [])
-        header_signals = [s for s in signals if "header" in s.get("name", "").lower()]
+        header_signals = [
+            s for s in signals
+            if "header" in s.get("name", "").lower() or s.get("category") == "header"
+        ]
 
         if header_signals:
             story.append(Spacer(1, 0.25 * inch))
             story.append(Paragraph("Header Anomaly Flags:", self.styles["Header2"]))
             for s in header_signals:
                 sig_style = ParagraphStyle("Sig", parent=self.styles["Normal"], fontSize=7)
-                story.append(Paragraph(f"• {s.get('name')}: {s.get('evidence')}", sig_style))
+                sig_name = escape(str(s.get("name")))
+                sig_ev = escape(str(s.get("evidence")))
+                story.append(Paragraph(f"• {sig_name}: {sig_ev}", sig_style))
 
         return story
 
@@ -459,18 +482,18 @@ class ReportGenerator:
                     flags.append("Trusted")
                 if hop.get("is_suspicious"):
                     flags.append("Suspicious")
-                if hop.get("geo"):
-                    geo = hop.get("geo", {})
-                    country = geo.get("country", "")
-                    if country:
-                        flags.append(f"[{country}]")
+                geo = hop.get("geo") or hop.get("geo_json") or {}
+                country = hop.get("country") or geo.get("country", "")
+                if country:
+                    flags.append(f"[{country}]")
 
+                ts_disp = str(hop.get("timestamp_str") or hop.get("timestamp") or "N/A")[:26]
                 row = [
                     str(i),
-                    hop.get("from_host", "N/A")[:30],
-                    hop.get("from_ip", "N/A"),
-                    hop.get("by_host", "N/A")[:30],
-                    hop.get("timestamp_str", hop.get("timestamp", "N/A")),
+                    str(hop.get("from_host") or "N/A")[:28],
+                    str(hop.get("from_ip") or "N/A"),
+                    str(hop.get("by_host") or "N/A")[:28],
+                    ts_disp,
                     ", ".join(flags) if flags else "",
                 ]
                 data.append(row)
@@ -506,7 +529,7 @@ class ReportGenerator:
         data = [["IP", "Country", "ASN", "ISP", "Flags", "Confidence"]]
 
         for ip in ip_intel[:10]:  # Limit to 10
-            geo = ip.get("geo", {})
+            geo = ip.get("geo") or {}
             flags = []
             if ip.get("is_tor_exit"):
                 flags.append("Tor")
@@ -517,10 +540,10 @@ class ReportGenerator:
 
             row = [
                 ip.get("ip", "N/A"),
-                geo.get("country", "N/A"),
-                geo.get("asn", "N/A"),
-                geo.get("asn_org", "N/A")[:30],
-                ", ".join(flags) if flags else "N/A",
+                str(geo.get("country") or "N/A"),
+                str(ip.get("asn") or geo.get("asn") or "N/A"),
+                str(ip.get("asn_org") or geo.get("asn_org") or "N/A")[:30],
+                ", ".join(flags) if flags else "None",
                 f"{ip.get('confidence', 0.5):.0%}",
             ]
             data.append(row)
@@ -546,9 +569,9 @@ class ReportGenerator:
             age = d.get("age_days")
             age_str = f"{age}" if age is not None else "N/A"
             row = [
-                d.get("domain", "N/A"),
+                str(d.get("domain") or "N/A"),
                 age_str,
-                d.get("registrar", "N/A")[:30],
+                str(d.get("registrar") or "N/A")[:30],
                 "Yes" if d.get("is_lookalike") else "No",
             ]
             data.append(row)
@@ -600,11 +623,13 @@ class ReportGenerator:
         if attachments:
             data = [["Name", "Type", "SHA-256", "Suspicious"]]
             for att in attachments:
+                att_name = att.get("filename") or att.get("name") or "N/A"
+                is_bad = bool(att.get("is_dangerous") or att.get("flags"))
                 row = [
-                    att.get("name", "N/A")[:40],
-                    att.get("content_type", "N/A")[:30],
-                    att.get("sha256", "N/A")[:16] + "...",
-                    "Yes" if att.get("is_dangerous") else "No",
+                    str(att_name)[:40],
+                    str(att.get("content_type") or "N/A")[:30],
+                    str(att.get("sha256") or "N/A")[:16] + "...",
+                    "Yes" if is_bad else "No",
                 ]
                 data.append(row)
             story.append(self._make_table(data))
@@ -641,7 +666,8 @@ class ReportGenerator:
                 story.append(Paragraph("BEC/Social Engineering Patterns Detected:", self.styles["Header2"]))
                 bec_style = ParagraphStyle("BEC", parent=self.styles["Normal"], fontSize=8)
                 for p in bec_patterns[:10]:
-                    story.append(Paragraph(f"• {p}", bec_style))
+                    txt = f"{p.get('type', '')}: {p.get('evidence', '')}" if isinstance(p, dict) else str(p)
+                    story.append(Paragraph(f"• {escape(txt)}", bec_style))
 
             # Top terms
             top_terms = ml.get("top_terms", [])
@@ -650,7 +676,7 @@ class ReportGenerator:
                 story.append(Paragraph("Top Contributing Terms:", self.styles["Header2"]))
                 term_style = ParagraphStyle("Term", parent=self.styles["Normal"], fontSize=8)
                 for term in top_terms[:5]:
-                    story.append(Paragraph(f"• {term}", term_style))
+                    story.append(Paragraph(f"• {escape(str(term))}", term_style))
 
         else:
             story.append(Paragraph("No ML content analysis available.", self.styles["Normal"]))
@@ -739,7 +765,6 @@ class ReportGenerator:
 
         raw_headers = analysis_response.get("raw_headers", "")
         if raw_headers:
-            # Split into chunks for readability
             max_lines = 200
             lines = raw_headers.split("\n")[:max_lines]
             header_text = "\n".join(lines)
@@ -747,7 +772,7 @@ class ReportGenerator:
                 header_text += "\n... (truncated)"
             story.append(
                 Paragraph(
-                    header_text.replace("\n", "<br/>"),
+                    escape(header_text).replace("\n", "<br/>"),
                     ParagraphStyle("RawH", parent=self.styles["Verbatim"], spaceBefore=0),
                 )
             )

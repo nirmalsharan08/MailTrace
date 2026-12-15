@@ -16,6 +16,44 @@ from backend.app.config import get_settings
 from backend.app.pipeline import PipelineResult, compute_sha256, run_pipeline
 from backend.app.schemas import Severity, Signal
 
+
+@pytest.fixture(autouse=True)
+def _isolate_pipeline_storage(tmp_path):
+    """Prevent Phase 6 pipeline tests from polluting data/mailtrace.db and data/evidence/."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    import backend.app.config as config
+    import backend.app.db as db_mod
+    import backend.app.forensics.custody as custody_mod
+    import backend.app.pipeline as pipeline_mod
+    from backend.app.models import Base
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    orig_data_dir = config.DATA_DIR
+    orig_evidence_dir = config.EVIDENCE_DIR
+    config.DATA_DIR = tmp_path / "data"
+    config.EVIDENCE_DIR = config.DATA_DIR / "evidence"
+
+    with (
+        patch.object(db_mod, "engine", engine),
+        patch.object(db_mod, "SessionLocal", TestingSessionLocal),
+        patch.object(pipeline_mod, "SessionLocal", TestingSessionLocal),
+        patch.object(custody_mod, "SessionLocal", TestingSessionLocal),
+    ):
+        yield
+
+    config.DATA_DIR = orig_data_dir
+    config.EVIDENCE_DIR = orig_evidence_dir
+
 # ---------------------------------------------------------------------------
 # Scoring function tests
 # ---------------------------------------------------------------------------

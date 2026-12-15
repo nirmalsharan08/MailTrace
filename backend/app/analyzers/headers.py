@@ -104,21 +104,6 @@ def parse_received_header(value: str) -> dict[str, Any]:
     return result
 
 
-def is_private_ip(ip: str) -> bool:
-    """Check if IP is private (RFC1918, loopback, link-local, CGNAT)."""
-    import ipaddress
-    try:
-        addr = ipaddress.ip_address(ip)
-        return (
-            addr.is_private
-            or addr.is_loopback
-            or addr.is_link_local
-            or (addr.version == 4 and addr in ipaddress.IPv4Network("100.64.0.0/10"))
-        )
-    except Exception:
-        return False
-
-
 # ---------------------------------------------------------------------------
 # Main analyzer
 # ---------------------------------------------------------------------------

@@ -54,7 +54,14 @@ class AnalyzerResult(BaseModel):
         category: str = "general",
         signal_reduction: float | None = None,
     ) -> Signal:
-        s = Signal(name=name, severity=severity, weight=weight, evidence=evidence, category=category, signal_reduction=signal_reduction)
+        s = Signal(
+            name=name,
+            severity=severity,
+            weight=weight,
+            evidence=evidence,
+            category=category,
+            signal_reduction=signal_reduction,
+        )
         self.signals.append(s)
         return s
 

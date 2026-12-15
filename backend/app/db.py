@@ -6,7 +6,7 @@ from pathlib import Path
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from .config import get_settings
+from .config import BASE_DIR, get_settings
 
 settings = get_settings()
 
@@ -14,9 +14,14 @@ settings = get_settings()
 def _sqlite_path() -> str:
     url = settings.database_url
     if url.startswith("sqlite:///"):
-        path = url[len("sqlite:///"):]
-        if not path.startswith(":memory:"):
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        raw_path = url[len("sqlite:///"):]
+        if raw_path == ":memory:" or raw_path.startswith(":memory:"):
+            return url
+        p = Path(raw_path)
+        if not p.is_absolute():
+            p = (BASE_DIR / p).resolve()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return f"sqlite:///{p}"
     return url
 
 
@@ -44,6 +49,6 @@ def get_db() -> Session:
 
 def init_db() -> None:
     """Create all tables from the ORM metadata."""
-    from .models import Base  # noqa: WPS433 (lazy import)
+    from .models import Base
 
     Base.metadata.create_all(bind=engine)

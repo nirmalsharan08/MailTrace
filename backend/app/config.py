@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     # --- DNS / auth ---
     dns_timeout: int = 3
     dns_cache_ttl: int = 300
-    trusted_relays: str = "mailtrace.example.com"
+    trusted_relays: str = "mailtrace.example.com,mx.google.com,protection.outlook.com"
 
     # --- Scoring ---
     rule_weight: float = 0.6
@@ -58,6 +58,12 @@ class Settings(BaseSettings):
 
     # --- Frontend dev proxy ---
     vite_api_base: str = "http://localhost:8000"
+    frontend_url: str = "http://localhost:5173"
+
+    # --- Google OAuth2 (Gmail API) ---
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = "http://localhost:8000/api/mailbox/google/callback"
 
     # --- Derived helpers ---
     @property

@@ -8,6 +8,7 @@ import networkx as nx
 
 from ..analyzers.scoring import VerdictResult
 from ..schemas import ParsedEmail
+from ..utils.ip import is_private_ip
 
 # IOC types
 IOC_TYPE_EMAIL = "email"
@@ -65,7 +66,7 @@ def build_ioc_graph(
     # Origin hops / IPs
     for hop in origin_hops:
         ip = hop.get("from_ip")
-        if ip and not _is_private_ip(ip):
+        if ip and not is_private_ip(ip):
             g.add_node(f"ip:{ip}", type="ip", label=ip)
             g.add_edge(f"ip:{ip}", email_node, relation="originates_from_ip")
 
@@ -101,16 +102,6 @@ def build_ioc_graph(
             g.add_edge(email_node, f"hash:{sha256[:16]}", relation="has_attachment")
 
     return g
-
-
-def _is_private_ip(ip: str) -> bool:
-    """Check if IP is private."""
-    import ipaddress
-    try:
-        addr = ipaddress.ip_address(ip)
-        return addr.is_private or addr.is_loopback or addr.is_link_local
-    except Exception:
-        return False
 
 
 def _find_ip_info(ip: str, ip_intel: list[dict]) -> dict | None:
@@ -218,77 +209,99 @@ def to_cytoscape_json(graph: nx.DiGraph, campaign_filter: str = None) -> dict[st
     return elements
 
 
-def build_global_graph(db_session, campaign_filter: int | None = None) -> dict[str, list]:
-    """
-    Build Cytoscape JSON for all emails in the database.
-
-    Per CLAUDE.md section 7:
-    - Nodes = email, sender address, domain, IP, ASN, URL, attachment hash, Reply-To
-    - Edges = sent_from, replies_to, originates_from_ip, in_asn, links_to, resolves_to, has_attachment
-
-    Returns Cytoscape.js JSON format with optional campaign filter.
-    """
+def build_global_graph(db_session, campaign_filter: int | None = None) -> dict[str, Any]:
+    """Build Cytoscape JSON for analyzed emails in the database."""
     from ..models import IOC, Email, EmailIOC
 
-    nodes = []
-    edges = []
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
 
-    # Get all emails (optionally filtered by campaign)
     query = db_session.query(Email)
-    if campaign_filter:
+    if campaign_filter is not None:
         query = query.filter(Email.campaign_id == campaign_filter)
 
     emails = query.order_by(Email.received_at).all()
+    if not emails:
+        return {
+            "nodes": [],
+            "edges": [],
+            "elements": {"nodes": [], "edges": []},
+        }
+
+    email_by_id = {email.id: email for email in emails}
+    email_ids = list(email_by_id.keys())
+
+    email_iocs = (
+        db_session.query(EmailIOC, IOC)
+        .join(IOC, EmailIOC.ioc_id == IOC.id)
+        .filter(EmailIOC.email_id.in_(email_ids))
+        .all()
+    )
+
+    degree_counts: dict[str, int] = {}
+    seen_iocs: dict[int, IOC] = {}
+    seen_edges: set[tuple[str, str, str]] = set()
+
+    for ei, ioc in email_iocs:
+        email = email_by_id.get(ei.email_id)
+        if not email:
+            continue
+        seen_iocs[ioc.id] = ioc
+        src = f"email:{email.sha256[:8]}"
+        dst = f"{ioc.type}:{ioc.value}"
+        rel = ei.role or "related"
+        edge_key = (src, dst, rel)
+        if edge_key in seen_edges:
+            continue
+        seen_edges.add(edge_key)
+        degree_counts[src] = degree_counts.get(src, 0) + 1
+        degree_counts[dst] = degree_counts.get(dst, 0) + 1
+        edges.append({
+            "data": {
+                "source": src,
+                "target": dst,
+                "relation": rel,
+                "type": rel,
+            }
+        })
 
     for email in emails:
-        email_sha = email.sha256[:8]
-        node_id = f"email:{email_sha}"
-
-        # Build label with truncation
-        if email.subject and len(email.subject) > 30:
-            label = email.subject[:30] + "..."
-        else:
-            label = email.subject or "No Subject"
-
+        node_id = f"email:{email.sha256[:8]}"
+        subject = email.subject or "No Subject"
+        label = subject[:30] + "..." if len(subject) > 30 else subject
+        deg = degree_counts.get(node_id, 0)
         nodes.append({
             "data": {
                 "id": node_id,
+                "sha256": email.sha256,
+                "email_id": email.id,
                 "label": label,
                 "type": "email",
-                "risk": email.risk_score or 0,
+                "risk": round(email.risk_score or 0, 1),
                 "verdict": email.verdict or "unknown",
+                "degree": deg,
+                "size": max(20, min(52, 18 + deg * 4)),
             }
         })
 
-    # Get all IOCs and their relationships
-    iocs = db_session.query(IOC).all()
-
-    for ioc in iocs:
+    for ioc in seen_iocs.values():
         ioc_id = f"{ioc.type}:{ioc.value}"
-
+        val_str = str(ioc.value)
+        deg = degree_counts.get(ioc_id, 0)
         nodes.append({
             "data": {
                 "id": ioc_id,
-                "label": str(ioc.value)[:40] + "..." if len(str(ioc.value)) > 40 else str(ioc.value),
+                "label": val_str[:40] + "..." if len(val_str) > 40 else val_str,
+                "full_value": val_str,
                 "type": ioc.type,
                 "risk": "indicator",
+                "degree": deg,
+                "size": max(16, min(46, 14 + deg * 4)),
             }
         })
 
-    # Get email-IOC relationships
-    email_iocs = db_session.query(EmailIOC).all()
-
-    for ei in email_iocs:
-        email = db_session.query(Email).filter(Email.id == ei.email_id).first()
-        if email:
-            ioc = db_session.query(IOC).filter(IOC.id == ei.ioc_id).first()
-            if ioc:
-                edges.append({
-                    "data": {
-                        "source": f"email:{email.sha256[:8]}",
-                        "target": f"{ioc.type}:{ioc.value}",
-                        "relation": ei.role,
-                    }
-                })
-
-    return {"nodes": nodes, "edges": edges}
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "elements": {"nodes": nodes, "edges": edges},
+    }

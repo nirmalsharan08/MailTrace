@@ -1,24 +1,31 @@
 import axios from "axios";
 import type {
-  AuditEntry,
-  AuditVerifyResponse,
   AnalysisRequest,
   AnalysisResponse,
+  AttachmentResult,
+  AuditEntry,
+  AuditVerifyResponse,
   AuthResults,
+  BecPattern,
   Campaign,
-  EmailDetail,
-  GraphResponse,
-  Hop,
-  Stats,
-  HealthResponse,
-  Signal,
-  AuthResultDetail,
-  OriginHop,
-  IpIntel,
+  CampaignDetail,
   DomainIntelDetail,
-  UrlResult,
+  EmailDetail,
+  GraphNodeData,
+  GraphResponse,
+  HealthResponse,
+  Hop,
+  ImapPreset,
+  IpIntel,
+  MailboxLoginScanRequest,
+  MailboxScanJob,
+  MailboxSession,
+  MlResult,
   ParsedReason,
   Severity,
+  Signal,
+  Stats,
+  UrlResult,
 } from "../types";
 
 export const api = axios.create({
@@ -26,65 +33,68 @@ export const api = axios.create({
   timeout: 30000,
 });
 
-// Helper to parse reason strings like "Domain looks like brand 'hdfc' [Severity.high]"
 export function parseReason(reason: string): ParsedReason {
-  const match = reason.match(/\[Severity\.(info|low|med|high)\]$/);
+  const match = reason.match(/\[(?:Severity\.)?(info|low|med|high)\]$/);
   return {
-    reason: match ? reason.replace(/\s*\[Severity\.(?:info|low|med|high)\]$/, '') : reason,
-    severity: match ? (match[1] as Severity) : 'low'
+    reason: match ? reason.replace(/\s*\[(?:Severity\.)?(?:info|low|med|high)\]$/, "") : reason,
+    severity: match ? (match[1] as Severity) : "low",
   };
 }
 
-// Helper to convert string array reasons to Signal objects
 export function reasonsToSignals(reasons: string[]): Signal[] {
-  return reasons.map(r => {
+  return reasons.map((r) => {
     const parsed = parseReason(r);
     return {
-      name: parsed.reason.split(':')[0] || 'Signal',
+      name: parsed.reason.split(":")[0] || "Signal",
       severity: parsed.severity,
-      weight: parsed.severity === 'high' ? 1.0 : parsed.severity === 'med' ? 0.6 : parsed.severity === 'low' ? 0.25 : 0,
+      weight:
+        parsed.severity === "high"
+          ? 1.0
+          : parsed.severity === "med"
+            ? 0.6
+            : parsed.severity === "low"
+              ? 0.25
+              : 0,
       evidence: parsed.reason,
-      category: 'analysis'
+      category: "analysis",
     };
   });
 }
 
-// Interceptor to add timestamp to requests
-api.interceptors.request.use((config) => {
-  config.headers["X-Requested-At"] = new Date().toISOString();
-  return config;
-});
-
-// Re-export types that need to be available
 export type {
-  HealthResponse,
   AnalysisRequest,
   AnalysisResponse,
-  EmailDetail,
-  AuthResults,
-  Hop,
-  Stats,
-  Campaign,
-  GraphResponse,
+  AttachmentResult,
   AuditEntry,
   AuditVerifyResponse,
-  Signal,
-  AuthResultDetail,
-  OriginHop,
-  IpIntel,
+  AuthResults,
+  BecPattern,
+  Campaign,
+  CampaignDetail,
   DomainIntelDetail,
-  UrlResult,
+  EmailDetail,
+  GraphNodeData,
+  GraphResponse,
+  HealthResponse,
+  Hop,
+  ImapPreset,
+  IpIntel,
+  MailboxLoginScanRequest,
+  MailboxScanJob,
+  MailboxSession,
+  MlResult,
   ParsedReason,
   Severity,
+  Signal,
+  Stats,
+  UrlResult,
 };
 
-// Health endpoint
 export async function getHealth(): Promise<HealthResponse> {
   const { data } = await api.get<HealthResponse>("/health");
   return data;
 }
 
-// Analyze interface and response
 export async function analyzeEmail(request: AnalysisRequest): Promise<AnalysisResponse> {
   const form = new FormData();
   if (request.file) {
@@ -100,37 +110,26 @@ export async function analyzeEmail(request: AnalysisRequest): Promise<AnalysisRe
   return data;
 }
 
-export async function analyzeRaw(content: string, filename: string): Promise<AnalysisResponse> {
-  return analyzeEmail({ raw_content: content, filename });
-}
-
-// Emails endpoints
 export async function getEmails(params?: {
   verdict?: string;
   min_score?: number;
-  campaign_id?: string;
+  campaign_id?: string | number;
   limit?: number;
 }): Promise<EmailDetail[]> {
   const { data } = await api.get<EmailDetail[]>("/emails", { params });
   return data;
 }
 
-export async function getEmail(id: string): Promise<AnalysisResponse> {
-  const { data } = await api.get<AnalysisResponse>(`/emails/${id}`);
+export async function getEmail(id: string): Promise<EmailDetail> {
+  const { data } = await api.get<EmailDetail>(`/emails/${id}`);
   return data;
 }
 
 export async function getEmailTrace(id: string): Promise<{
   hops: Hop[];
-  ip_intel?: Array<{
-    ip: string;
-    country?: string;
-    city?: string;
-    asn?: string;
-    is_tor?: boolean;
-    is_vpn?: boolean;
-    is_cloud?: boolean;
-  }>;
+  ip_intel?: IpIntel[];
+  trace_confidence?: number;
+  origin_assessment?: string;
 }> {
   const { data } = await api.get(`/emails/${id}/trace`);
   return data;
@@ -143,37 +142,31 @@ export async function getEmailReportPdf(id: string): Promise<Blob> {
   return data;
 }
 
-// Graph endpoints
 export async function getGraph(params?: { campaign?: string | number }): Promise<GraphResponse> {
-  // Convert campaign to number if it's a string
   const processedParams: Record<string, string | number> = {};
   if (params?.campaign) {
-    processedParams.campaign = typeof params.campaign === 'string'
-      ? parseInt(params.campaign, 10)
-      : params.campaign;
+    processedParams.campaign =
+      typeof params.campaign === "string" ? parseInt(params.campaign, 10) : params.campaign;
   }
   const { data } = await api.get<GraphResponse>("/graph", { params: processedParams });
   return data;
 }
 
-// Campaign endpoints
 export async function getCampaigns(): Promise<Campaign[]> {
   const { data } = await api.get<Campaign[]>("/campaigns");
   return data;
 }
 
-export async function getCampaign(id: string): Promise<Campaign & { emails: string[] }> {
-  const { data } = await api.get<Campaign & { emails: string[] }>(`/campaigns/${id}`);
+export async function getCampaign(id: string | number): Promise<CampaignDetail> {
+  const { data } = await api.get<CampaignDetail>(`/campaigns/${id}`);
   return data;
 }
 
-// Stats endpoint
 export async function getStats(): Promise<Stats> {
   const { data } = await api.get<Stats>("/stats");
   return data;
 }
 
-// Audit endpoint
 export async function verifyAudit(): Promise<AuditVerifyResponse> {
   const { data } = await api.get<AuditVerifyResponse>("/audit/verify");
   return data;
@@ -184,7 +177,56 @@ export async function getAuditLog(): Promise<AuditEntry[]> {
   return data;
 }
 
-// Sample emails for the dropdown
+export async function getSamples(): Promise<Array<{ value: string; label: string }>> {
+  const { data } = await api.get<Array<{ value: string; label: string }>>("/samples");
+  return data;
+}
+
+export async function getMailboxProviders(): Promise<{
+  imap: boolean;
+  google_oauth: boolean;
+  google_redirect_uri: string;
+}> {
+  const { data } = await api.get("/mailbox/providers");
+  return data;
+}
+
+export async function getGoogleAuthUrl(params?: {
+  replace_existing?: boolean;
+  live_checks?: boolean;
+  limit?: number;
+}): Promise<{ auth_url: string }> {
+  const { data } = await api.get<{ auth_url: string }>("/mailbox/google/login", { params });
+  return data;
+}
+
+export async function getImapPreset(email: string): Promise<ImapPreset> {
+  const { data } = await api.get<ImapPreset>("/mailbox/preset", { params: { email } });
+  return data;
+}
+
+export async function getMailboxSession(): Promise<MailboxSession> {
+  const { data } = await api.get<MailboxSession>("/mailbox/session");
+  return data;
+}
+
+export async function loginAndScanMailbox(
+  payload: MailboxLoginScanRequest
+): Promise<MailboxScanJob> {
+  const { data } = await api.post<MailboxScanJob>("/mailbox/login-scan", payload);
+  return data;
+}
+
+export async function getMailboxScanStatus(jobId: string): Promise<MailboxScanJob> {
+  const { data } = await api.get<MailboxScanJob>(`/mailbox/scan/${jobId}`);
+  return data;
+}
+
+export async function logoutMailbox(): Promise<MailboxSession> {
+  const { data } = await api.post<MailboxSession>("/mailbox/logout");
+  return data;
+}
+
 export const SAMPLE_EMAILS = [
   { value: "legit_newsletter.eml", label: "Legitimate Newsletter" },
   { value: "legit_internal.eml", label: "Internal Email" },

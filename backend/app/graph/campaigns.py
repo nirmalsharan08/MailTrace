@@ -2,13 +2,26 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import networkx as nx
+from sqlalchemy.orm import Session
 
-from ..db import Session
+from ..db import SessionLocal
 from ..models import IOC, Campaign, Email, EmailIOC
+
+IGNORED_CORRELATION_DOMAINS = {
+    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com",
+    "yahoo.com", "yahoo.co.in", "aol.com", "proton.me", "protonmail.com",
+    "icloud.com", "example.com", "test.com",
+}
+
+STRONG_CORRELATION_ROLES = {"origin_ip", "reply_to", "link_domain", "hash", "attachment_hash"}
+
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def find_campaigns(
@@ -33,7 +46,7 @@ def find_campaigns(
         time_window_hours: Time window in hours for TF-IDF similarity
         session_override: Optional session for testing purposes
     """
-    session = session_override if session_override is not None else Session()
+    session = session_override if session_override is not None else SessionLocal()
 
     # 1. Build shared-IOC graph
     emails = session.query(Email).filter(Email.sha256.isnot(None)).all()
@@ -120,7 +133,7 @@ def find_campaigns(
     campaigns = []
 
     for component in nx.connected_components(ioc_graph):
-        if len(component) < 1:
+        if len(component) < 2:
             continue
 
         component_emails = []
@@ -218,14 +231,11 @@ def _name_campaign(
     return "Campaign: Unknown"
 
 
-def persist_campaign(email: Email, campaign_id: int | None = None, session: Session | None = None) -> int:
-    """
-    Persist an email to a campaign, creating the campaign if needed.
-
-    Returns the campaign ID.
-    """
+def persist_campaign(email: Email, campaign_id: int | None = None, session=None) -> int:
+    """Persist an email to a campaign, creating the campaign if needed."""
     if session is None:
-        session = Session()
+        with SessionLocal() as own_session:
+            return persist_campaign(email, campaign_id=campaign_id, session=own_session)
 
     if campaign_id:
         # Check if campaign exists
@@ -246,7 +256,7 @@ def persist_campaign(email: Email, campaign_id: int | None = None, session: Sess
             return campaign.id
 
         # Create new campaign
-        now = datetime.utcnow()
+        now = _utc_now_naive()
         campaign = Campaign(
             name=f"Campaign-{now.strftime('%Y%m%d%H%M%S')}",
             summary={'created_at': now.isoformat()},
@@ -261,65 +271,69 @@ def persist_campaign(email: Email, campaign_id: int | None = None, session: Sess
     return email.campaign_id
 
 
+def _is_strong_correlation_ioc(ei: EmailIOC, ioc: IOC) -> bool:
+    """Return True if this EmailIOC is strong enough to link emails into a campaign."""
+    if ioc.type in {"ip", "hash"} or ei.role in STRONG_CORRELATION_ROLES:
+        return True
+    if ioc.type == "email" and ei.role == "reply_to":
+        return True
+    if ioc.type == "domain":
+        return ioc.value.lower() not in IGNORED_CORRELATION_DOMAINS
+    return False
+
+
 def _find_existing_campaign_by_shared_ioc(
-    session: Session,
+    session,
     email: Email,
 ) -> Campaign | None:
-    """
-    Find an existing campaign by shared IOCs with this email.
-
-    Checks: origin IP, Reply-To, link domains, attachment hashes.
-    """
+    """Find an existing campaign by shared strong IOCs with this email."""
     if not email.sha256:
         return None
 
-    # Get IOCs associated with this email
-    email_iocs = session.query(EmailIOC).filter(EmailIOC.email_id == email.id).all()
-
-    if not email_iocs:
+    email_ioc_rows = (
+        session.query(EmailIOC, IOC)
+        .join(IOC, EmailIOC.ioc_id == IOC.id)
+        .filter(EmailIOC.email_id == email.id)
+        .all()
+    )
+    if not email_ioc_rows:
         return None
 
-    # For each IOC, check if there's another email with the same IOC
-    for ei in email_iocs:
-        # Find other emails with this IOC (whether or not they have campaigns yet)
-        other_query = session.query(Email).join(
-            EmailIOC, Email.id == EmailIOC.email_id
-        ).filter(
-            EmailIOC.ioc_id == ei.ioc_id,
-            Email.id != email.id,
+    for ei, ioc in email_ioc_rows:
+        if not _is_strong_correlation_ioc(ei, ioc):
+            continue
+        other_query = (
+            session.query(Email)
+            .join(EmailIOC, Email.id == EmailIOC.email_id)
+            .filter(
+                EmailIOC.ioc_id == ei.ioc_id,
+                Email.id != email.id,
+            )
         )
         for other_email in other_query:
-            # If the other email has a campaign, return it
             if other_email.campaign_id:
                 campaign = session.query(Campaign).filter(Campaign.id == other_email.campaign_id).first()
                 if campaign:
                     return campaign
             else:
-                # If the other email doesn't have a campaign, create a new one that includes both
                 return _create_campaign_with_email_pair(session, email, other_email)
 
     return None
 
 
 def _create_campaign_with_email_pair(
-    session: Session,
+    session,
     email1: Email,
     email2: Email,
 ) -> Campaign | None:
-    """
-    Create a new campaign that includes both emails.
+    """Create a new campaign that includes both emails and all transitive matches."""
+    now = _utc_now_naive()
 
-    This is used when two emails share an IOC but neither has a campaign yet.
-    """
-    now = datetime.utcnow()
-
-    # Determine campaign name based on the emails
-    subjects = [email1.subject or '', email2.subject or '']
+    subjects = [email1.subject or "", email2.subject or ""]
     name = f"Campaign-{now.strftime('%Y%m%d%H%M%S')}"
 
-    # Try to find a common theme in subjects or domains
-    subject_lower = ' '.join(s.lower() for s in subjects)
-    for keyword in ['security', 'verification', 'urgent', 'account', 'wire', 'payment']:
+    subject_lower = " ".join(s.lower() for s in subjects)
+    for keyword in ["security", "verification", "urgent", "account", "wire", "payment", "update"]:
         if keyword in subject_lower:
             name = f"Campaign: {keyword.capitalize()}"
             break
@@ -367,49 +381,48 @@ def _create_campaign_with_email_pair(
     return campaign
 
 
-def get_campaign_emails(campaign_id: int) -> list[dict[str, Any]]:
+def get_campaign_emails(campaign_id: int, session=None) -> list[dict[str, Any]]:
     """Get all emails in a campaign with details."""
-    session = Session()
+    if session is None:
+        with SessionLocal() as own_session:
+            return get_campaign_emails(campaign_id, session=own_session)
 
     campaign = session.query(Campaign).filter(Campaign.id == campaign_id).first()
     if not campaign:
         return []
 
     emails = session.query(Email).filter(Email.campaign_id == campaign_id).all()
-
-    result = []
-    for email in emails:
-        result.append({
-            'id': email.id,
-            'sha256': email.sha256,
-            'subject': email.subject,
-            'from_addr': email.from_addr,
-            'verdict': email.verdict,
-            'risk_score': email.risk_score,
-            'received_at': email.received_at.isoformat() if email.received_at else None,
-        })
-
-    return result
+    return [
+        {
+            "id": email.id,
+            "sha256": email.sha256,
+            "subject": email.subject,
+            "from_addr": email.from_addr,
+            "verdict": email.verdict,
+            "risk_score": email.risk_score,
+            "received_at": email.received_at.isoformat() if email.received_at else None,
+        }
+        for email in emails
+    ]
 
 
-def get_shared_iocs_for_campaign(campaign_id: int) -> dict[str, list[str]]:
-    """
-    Get shared IOCs for a campaign.
-
-    Returns dict with 'ips', 'domains', 'urls', 'emails', 'hashes', 'asns'.
-    """
-    session = Session()
+def get_shared_iocs_for_campaign(campaign_id: int, session=None) -> dict[str, list[str]]:
+    """Get shared IOCs for a campaign."""
+    if session is None:
+        with SessionLocal() as own_session:
+            return get_shared_iocs_for_campaign(campaign_id, session=own_session)
 
     emails = session.query(Email).filter(Email.campaign_id == campaign_id).all()
-
     all_iocs: dict[str, list[str]] = {
-        'ips': [],
-        'domains': [],
-        'urls': [],
-        'emails': [],
-        'hashes': [],
-        'asns': [],
+        "ips": [],
+        "domains": [],
+        "urls": [],
+        "emails": [],
+        "hashes": [],
+        "asns": [],
     }
+    if not emails:
+        return all_iocs
 
     # Mapping from IOC type (singular) to output key (plural)
     type_to_key = {

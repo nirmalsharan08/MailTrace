@@ -6,12 +6,11 @@ import socket
 from functools import lru_cache
 from typing import Any
 
+import dkim
 import dns.exception
 import dns.resolver
 import spf
 import tldextract
-import dkim
-from dkim import verify as dkim_verify
 
 from ..config import get_settings
 from ..schemas import AuthResult, ParsedEmail, Severity
@@ -298,7 +297,10 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
         trusted_relays = get_settings().trusted_relays_list
         # Check both directions: trust in authserv_id OR authserv_id in trust
         # This handles cases where trusted_relays contains a parent domain
-        if authserv_id and (any(trust in authserv_id for trust in trusted_relays) or any(authserv_id in trust for trust in trusted_relays)):
+        if authserv_id and (
+            any(trust in authserv_id for trust in trusted_relays)
+            or any(authserv_id in trust for trust in trusted_relays)
+        ):
             trusted_auth = True
 
     # Get IP for SPF: first trusted hop (newest Received header)
@@ -323,7 +325,10 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
     if spf_from_header in ("pass", "fail", "softfail", "neutral", "none"):
         # We have SPF result from header
         res.spf = spf_from_header
-        res.details["spf"] = {"source": "auth_results_header", "authserv_id": res.auth_results_parsed.get("authserv_id", "")}
+        res.details["spf"] = {
+            "source": "auth_results_header",
+            "authserv_id": res.auth_results_parsed.get("authserv_id", ""),
+        }
         # Get the domain from smtp.mailfrom if available, otherwise fall back to envelope_sender
         spf_domain = res.auth_results_parsed.get("smtp_mailfrom", "")
         if spf_domain:
@@ -350,7 +355,10 @@ def analyze_auth(email: ParsedEmail, raw_eml: bytes) -> AuthResult:
             res.dkim_domain = res.auth_results_parsed.get("header_d", "")
             if not res.dkim_domain and email.from_addr and "@" in email.from_addr:
                 res.dkim_domain = email.from_addr.split("@")[-1]
-            res.details["dkim"] = {"source": "auth_results_header", "authserv_id": res.auth_results_parsed.get("authserv_id", "")}
+            res.details["dkim"] = {
+                "source": "auth_results_header",
+                "authserv_id": res.auth_results_parsed.get("authserv_id", ""),
+            }
         else:
             # Fall back to live check
             dkim_result, dkim_details = check_dkim(raw_eml)
