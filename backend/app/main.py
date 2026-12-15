@@ -1,7 +1,9 @@
 """FastAPI application entry point for MailTrace."""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -10,6 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import get_settings
+from .db import init_db
 from .routers import (
     analyze_router,
     campaigns_router,
@@ -24,10 +27,17 @@ logger = logging.getLogger("mailtrace")
 
 settings = get_settings()
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    yield
+
+
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
     description="AI-Powered Email Threat Detection, GeoLocation and Forensic Intelligence Platform",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
