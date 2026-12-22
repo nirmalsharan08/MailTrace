@@ -139,6 +139,8 @@ export function GraphPage() {
   useEffect(() => {
     if (!containerRef.current) return;
 
+    const isLargeGraph = filteredNodes.length > 150 || filteredEdges.length > 250;
+
     const style: StylesheetJson = [
       {
         selector: "node",
@@ -146,13 +148,17 @@ export function GraphPage() {
           width: "data(size)",
           height: "data(size)",
           "background-color": (ele: any) => getNodeColor(ele.data() as GraphNodeData),
-          label: "data(label)",
-          "font-size": "10px",
-          "text-valign": "bottom",
-          "text-margin-y": 4,
-          color: "#e2e8f0",
-          "text-outline-width": 2,
-          "text-outline-color": "#0f172a",
+          ...(isLargeGraph
+            ? {}
+            : {
+                label: "data(label)",
+                "font-size": "10px",
+                "text-valign": "bottom",
+                "text-margin-y": 4,
+                color: "#e2e8f0",
+                "text-outline-width": 2,
+                "text-outline-color": "#0f172a",
+              }),
         },
       },
       {
@@ -169,9 +175,9 @@ export function GraphPage() {
           width: 1.5,
           "line-color": "#475569",
           "target-arrow-color": "#475569",
-          "target-arrow-shape": "triangle",
-          "curve-style": "bezier",
-          opacity: 0.75,
+          "target-arrow-shape": isLargeGraph ? "none" : "triangle",
+          "curve-style": isLargeGraph ? "haystack" : "bezier",
+          opacity: isLargeGraph ? 0.45 : 0.75,
         },
       },
       {
@@ -179,6 +185,13 @@ export function GraphPage() {
         style: {
           "border-width": 3,
           "border-color": "#ffffff",
+          label: "data(label)",
+          "font-size": "11px",
+          "text-valign": "bottom",
+          "text-margin-y": 4,
+          color: "#ffffff",
+          "text-outline-width": 2,
+          "text-outline-color": "#0f172a",
         },
       },
     ];
@@ -187,12 +200,22 @@ export function GraphPage() {
       container: containerRef.current,
       elements: cytoscapeElements,
       style,
-      layout: {
-        name: "cose",
-        animate: false,
-        padding: 30,
-        fit: true,
-      },
+      hideEdgesOnViewport: isLargeGraph,
+      textureOnViewport: isLargeGraph,
+      layout: isLargeGraph
+        ? {
+            name: "concentric",
+            animate: false,
+            padding: 30,
+            fit: true,
+            minNodeSpacing: 18,
+          }
+        : {
+            name: "cose",
+            animate: false,
+            padding: 30,
+            fit: true,
+          },
     });
 
     cy.on("tap", "node", (event) => {
