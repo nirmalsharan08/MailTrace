@@ -30,6 +30,7 @@ export function MailboxLoginModal({
   const [replaceExisting, setReplaceExisting] = useState(true);
   const [liveChecks, setLiveChecks] = useState(true);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showAppPasswordGuide, setShowAppPasswordGuide] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [googleConfigured, setGoogleConfigured] = useState<boolean>(false);
   const [googleRedirectUri, setGoogleRedirectUri] = useState<string>(
@@ -172,18 +173,16 @@ export function MailboxLoginModal({
           </div>
 
           <div className="form-field">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
               <label htmlFor="mailbox-password">Password / App Password</label>
-              {email.toLowerCase().includes("gmail") && (
-                <a
-                  href="https://myaccount.google.com/apppasswords"
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ fontSize: "11px" }}
-                >
-                  Create Gmail App Password &rarr;
-                </a>
-              )}
+              <button
+                type="button"
+                className="inline-link-btn"
+                onClick={() => setShowAppPasswordGuide(true)}
+                style={{ fontSize: "11px" }}
+              >
+                How to get App Password?
+              </button>
             </div>
             <input
               id="mailbox-password"
@@ -285,6 +284,62 @@ export function MailboxLoginModal({
           </div>
         </form>
       </div>
+
+      {showAppPasswordGuide && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 1100 }}
+          onClick={() => setShowAppPasswordGuide(false)}
+        >
+          <div
+            className="modal-card"
+            style={{ maxWidth: "460px" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h3>How to Get a Gmail App Password</h3>
+              <button
+                type="button"
+                className="modal-close"
+                onClick={() => setShowAppPasswordGuide(false)}
+                aria-label="Close guide"
+              >
+                &times;
+              </button>
+            </div>
+            <p className="modal-subtitle">
+              Google blocks your regular Gmail password for IMAP login. Use a 16-character App Password instead:
+            </p>
+            <ol style={{ margin: "12px 0 16px", paddingLeft: "20px", lineHeight: "1.6", fontSize: "13px", color: "#cbd5e1" }}>
+              <li>Turn on <strong>2-Step Verification</strong> in your Google Account security settings.</li>
+              <li>Open the <strong>Google App Passwords</strong> page using the button below.</li>
+              <li>Enter an app name (e.g., <code>MailTrace</code>) and click <strong>Create</strong>.</li>
+              <li>Copy the <strong>16-character password</strong> shown and paste it into the Password field.</li>
+            </ol>
+            <p style={{ fontSize: "12px", color: "#94a3b8", marginBottom: "16px" }}>
+              Using Outlook, Yahoo, or another provider? Generate an App Password from your email provider&apos;s Security settings.
+            </p>
+            <div className="modal-actions" style={{ justifyContent: "space-between" }}>
+              <a
+                href="https://myaccount.google.com/apppasswords"
+                target="_blank"
+                rel="noreferrer"
+                className="btn"
+                style={{ textDecoration: "none" }}
+              >
+                Open Google App Passwords &rarr;
+              </a>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setShowAppPasswordGuide(false)}
+              >
+                Got it
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
